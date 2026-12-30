@@ -1,4 +1,4 @@
-"""BadgeCade's SSL patch (patches/ssl): runs Nintendo's 24 bytes, ours and the earlier patch on an emulated CPU.
+"""BadgeCade's SSL patch (patches/ssl): runs Nintendo's 24 bytes and ours on an emulated CPU.
 Ours must leave everything as Nintendo's code does, with only the "don't check" option (0x200) added.
     pip install unicorn; python3 -m unittest tests/test_ssl_patch.py"""
 import re
@@ -48,7 +48,6 @@ def run(code, name, options):
 class SslPatch(unittest.TestCase):
     def test_file_and_app_have_the_same_bytes(self):
         self.assertEqual(IPS, b"PATCH" + bytes.fromhex("006c560018") + header("ssl_new0") + b"EOF")
-        self.assertNotEqual(header("ssl_new0"), header("ssl_other0_0"))
 
     @unittest.skipUnless(uc, "needs unicorn")
     def test_does_what_nintendos_code_does_plus_no_check(self):
@@ -57,16 +56,14 @@ class SslPatch(unittest.TestCase):
                 with self.subTest(options=options, name=name):
                     at, regs, memory = run(header("ssl_old0"), name, options)
                     at2, regs2, memory2 = run(header("ssl_new0"), name, options)
-                    at3, regs3, memory3 = run(header("ssl_other0_0"), name, options)
                     self.assertEqual(at, COPY if name else NO_NAME)
-                    self.assertEqual((at2, at3), (at, at))
+                    self.assertEqual(at2, at)
                     self.assertEqual(regs2[5], regs[5] | 0x200)
                     self.assertEqual(memory2[0x128:0x12C], (regs[5] | 0x200).to_bytes(4, "little"))
                     self.assertEqual(memory2[:0x128] + memory2[0x12C:], memory[:0x128] + memory[0x12C:])
                     # r0 to r3 hold nothing Nintendo's code reads again without a name; all the rest is the same
                     same = [i for i in range(15) if i != 5 and (name or i > 3)]
                     self.assertEqual([regs2[i] for i in same], [regs[i] for i in same])
-                    self.assertEqual((regs2, memory2), (regs3, memory3))  # and exactly like the earlier patch
 
 
 if __name__ == "__main__":

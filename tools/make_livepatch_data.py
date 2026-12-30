@@ -8,18 +8,16 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parents[1]
-# Nimbus's own account patch (the same bytes in 2.0.2 to 2.2.0): one record, where ours has the same thing plus our server.
-# Nimbus writes it over ours each time it runs, so a 3DS often started with it.
-NIMBUS_ACT = {0xE4F8: bytes.fromhex(
-    "1fb5041c684602a901aaf6f71dff68460078002801d104a100e00da10022201d00f016fc00201fbd"
-    "68747470733a2f2f6163636f756e742e6e696e74656e646f2e6e65742f76312f6170692f00000000"
-    "68747470733a2f2f6163636f756e742e70726574656e646f2e63632f76312f6170692f00")}
-# The SSL patch BadgeCade installed before it had its own, which is also Nimbus's (3DS-SSL-Patch): many 3DSes start with it.
-NIMBUS_SSL = {0x6C56: bytes.fromhex("e71df9373a1b90181b300543bd62002e04d0201c2030311c")}
-# Roseverse's patcher writes its own account patch over ours too, and it was running on a 3DS that kept getting 022-2482
-#. Its code sits where ours goes, and it adds a branch to it at 0x1BCE2:
-# that one goes back to Nintendo's bytes, or it would jump into the middle of our code (act crash E0A14C70).
-ROSEVERSE = HERE / "tests/data/roseverse-act.ips"
+# they leave there: none of their code is in the app. Nimbus and Roseverse write their account patch over ours each time
+# 0x1BCE2: that one goes back to Nintendo's bytes, or it would jump into the middle of our code (act crash E0A14C70).
+OTHERS = {
+    ("ssl", 0x6C56, 24): 0x44223E005BD804F9,
+    ("act", 0x1BCE2, 4): 0xCE6350B737644B38,  # Roseverse
+    ("act", 0x25A60, 84): 0xBBAC6321A521F50C,  # Roseverse
+    ("act", 0x25AB4, 160): 0x094CF2F98C5D6402,  # Roseverse
+    ("act", 0x25B54, 208): 0x7B5607684990A1E5,  # Roseverse
+    ("act", 0xE4F8, 116): 0x81508956C7EBF011,  # Nimbus
+}
 ROSEVERSE_HOOK = 0x1BCE2
 SITE = Path("/var/www/html")
 
@@ -41,9 +39,6 @@ records = {
     "act": (act, [(r["addr"], bytes.fromhex(r["data"])) for s in fix["install"] if s["type"] == "ips_add"
                   and s["path"].endswith("0004013000003802.ips") for r in s["records"]]),
 }
-rose = bytearray(act)
-for at, data in ips(ROSEVERSE.read_bytes()):
-    rose[at:at + len(data)] = data
 records["act"][1].append((ROSEVERSE_HOOK, act[ROSEVERSE_HOOK:ROSEVERSE_HOOK + 4]))
 out = ["// Made by tools/make_livepatch_data.py: don't edit.", "#pragma once", '#include "livepatch_core.h"', ""]
 for name, (code, recs) in records.items():
@@ -53,20 +48,13 @@ for name, (code, recs) in records.items():
     for i, (at, new) in enumerate(recs):
         old = code[at:at + len(new)]
         assert len(old) == len(new) and (old != new or at == ROSEVERSE_HOOK), (name, hex(at))
-        others = []
-        if name == "act":
-            others = [b for b in dict.fromkeys((NIMBUS_ACT.get(at), bytes(rose[at:at + len(new)]))) if b and b not in (old, new)]
-        if name == "ssl":
-            others = [NIMBUS_SSL[at]]
-        assert len(others) <= 2 and all(len(b) == len(new) for b in others), hex(at)
-        table.append(f"    {{0x{at:05X}, {len(new)}, {name}_old{i}, {name}_new{i}, " + "{" +
-                     (", ".join(f"{name}_other{i}_{k}" for k in range(len(others))) or "NULL") + "}},")
+        other = OTHERS.pop((name, at, len(new)), 0)
+        table.append(f"    {{0x{at:05X}, {len(new)}, {name}_old{i}, {name}_new{i}, " + f"{{0x{other:016X}}}}},")
         for kind, data in [("old", old), ("new", new)]:
             out.append(f"static const uint8_t {name}_{kind}{i}[] = {{{', '.join(f'0x{b:02X}' for b in data)}}};")
-        for k, data in enumerate(others):
-            out.append(f"static const uint8_t {name}_other{i}_{k}[] = {{{', '.join(f'0x{b:02X}' for b in data)}}};")
     out.append(f"static const struct live_record {name}_records[] = {{")
     out += table
     out += ["};", ""]
+assert not OTHERS, f"no record of ours is there any more: {OTHERS}"
 (HERE / "source/livepatch_data.h").write_text("\n".join(out))
 print({n: [(hex(a), len(d)) for a, d in r] for n, (_, r) in records.items()})

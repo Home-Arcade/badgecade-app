@@ -49,11 +49,11 @@ class ExternalRepair(unittest.TestCase):
         patches = SOURCE.index("ui_work(setup_fixes_job, &job);")
         fix = SOURCE.index("luma_external_fix(state, &info);")
         self.assertLess(patches, fix)
-        self.assertLess(fix, SOURCE.index('log_line("setup: restarting so the new proxy setting is used'))
+        self.assertLess(fix, SOURCE.index('log_line("setup: restarting so the patches run'))
         # Luma started from CTRNAND copies the setting from info: it must know the new one
         self.assertLess(SOURCE.index("info.luma_external = true;", fix), SOURCE.index("luma_files_sync(state, &info);", fix))
         self.assertNotIn("return", SOURCE[patches:fix])
-        self.assertIn("if (have_login && !proxyless_setup) {", SOURCE[fix:fix + 1500])
+        self.assertLess(fix, SOURCE.index("patches_before_restart(state, &info, again)"))
 
 
 if __name__ == "__main__":

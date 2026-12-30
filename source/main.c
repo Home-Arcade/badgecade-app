@@ -46,59 +46,6 @@ static bool handed_over;              // the updater takes over when the app clo
 static char proxy_host[64] = PROXY_HOST;
 static int proxy_port = PROXY_PORT;
 
-// which proxy address works from here: the public one, or (on the network the server is on, where
-// the router doesn't loop back to its own public address) the one for that network
-static long choose_proxy(const char *user, const char *password) {
-    json_t *p = json_object_get(manifest, "proxy");
-    const char *host = json_string_value(json_object_get(p, "host"));
-    int port = (int)json_integer_value(json_object_get(p, "port"));
-    snprintf(proxy_host, sizeof proxy_host, "%s", host ? host : PROXY_HOST);
-    proxy_port = port > 0 ? port : PROXY_PORT;
-    long code = net_proxy_test(proxy_host, proxy_port, user, password, 8);
-    if (code == 200 || code == 407) return code;
-    json_t *lan = json_object_get(p, "lan");
-    const char *lan_host = json_string_value(json_object_get(lan, "host"));
-    int lan_port = (int)json_integer_value(json_object_get(lan, "port"));
-    if (lan_host && lan_port > 0) {
-        long lan_code = net_proxy_test(lan_host, lan_port, user, password, 4);
-        if (lan_code == 200) {
-            log_line("proxy: using the local address %s (the public one didn't answer from here)", lan_host);
-            snprintf(proxy_host, sizeof proxy_host, "%s", lan_host);
-            proxy_port = lan_port;
-            return lan_code;
-        }
-    }
-    return code;
-}
-
-// setup's last two steps, run in the background (ui_wait) so the screen stays alive
-struct proxy_job { const char *user, *password; long code; };
-
-static void proxy_job_run(void *arg) {
-    struct proxy_job *job = arg;
-    job->code = choose_proxy(job->user, job->password);
-}
-
-struct wifi_job {
-    const int *slots;
-    int count;
-    const char *user, *password;
-    bool backed_up, ok[3];
-    char error[160], slot_error[3][160];
-};
-
-static void wifi_job_run(void *arg) {
-    struct wifi_job *job = arg;
-    if (!(job->backed_up = wifi_backup(HOME_DIR))) {
-        snprintf(job->error, sizeof job->error, "%s", wifi_error());
-        return;
-    }
-    for (int k = 0; k < job->count && k < 3; k++) {
-        job->ok[k] = wifi_set_proxy(job->slots[k], proxy_host, proxy_port, job->user, job->password);
-        if (!job->ok[k]) snprintf(job->slot_error[k], sizeof job->slot_error[k], "%s", wifi_error());
-    }
-}
-
 static const char *region_name(const char *r) {
     return !strcmp(r, "USA") ? "America" : !strcmp(r, "EUR") ? "Europe" : !strcmp(r, "JPN") ? "Japan"
          : !strcmp(r, "AUS") ? "Australia" : !strcmp(r, "KOR") ? "Korea" : r;
@@ -392,30 +339,6 @@ static bool get_login(char *user, size_t user_size, char *password, size_t passw
     }
 }
 
-// ---- which Wi-Fi connections get the proxy
-static int pick_slots(int *slots) {
-    WifiSlot w[3];
-    int saved[3], n = 0;
-    for (int i = 0; i < 3; i++)
-        if (wifi_read(i, &w[i]) && w[i].set) saved[n++] = i;
-    if (!n) return 0;
-    if (n == 1) { slots[0] = saved[0]; return 1; }
-    char labels[4][64];
-    const char *options[4];
-    snprintf(labels[0], sizeof labels[0], "All %d of them", n);
-    options[0] = labels[0];
-    for (int k = 0; k < n; k++) {
-        snprintf(labels[k + 1], sizeof labels[k + 1], "Only %s", w[saved[k]].ssid[0] ? w[saved[k]].ssid : "(no name)");
-        options[k + 1] = labels[k + 1];
-    }
-    ui_mood("ActAskTiltHead_M00");
-    ui_top("Your Wi-Fi", "You've got %d Wi-Fi connections saved. Which ones do you play BadgeCade on?", n);
-    int pick = ui_choose("Set up the proxy on...", options, n + 1);
-    if (pick <= 0) { memcpy(slots, saved, n * sizeof *slots); return n; }
-    slots[0] = saved[pick - 1];
-    return 1;
-}
-
 static json_t *find_fix(const char *id) {
     size_t i;
     json_t *fix;
@@ -495,12 +418,17 @@ static bool run_steps_with_bar(json_t *steps, const char *name) {
 // patches (auto_quiet), so it doesn't wait.
 static bool hold_game_patch;
 static bool proxyless_act_active(json_t *state);
+static bool act_running(json_t *state);
+static bool our_proxy_is_on(json_t *state);
 static bool act_lost_this_start(json_t *state);
 static bool keep_game_patch;  // put on earlier, and stays although it would wait now
 static bool auto_quiet;
+static bool setup_patches;  // a first setup puts them on, and restarts when they need it
 static void decide_game_patch_hold(json_t *state, const SysInfo *info) {
     bool was = hold_game_patch;
-    hold_game_patch = !auto_quiet && !livepatch_ready() && !(info->luma_external_running && proxyless_act_active(state));
+    // (without the proxy there is no way for the plain game to sign in: nothing to wait for)
+    hold_game_patch = !auto_quiet && !setup_patches && !livepatch_ready() && !(info->luma_external_running && proxyless_act_active(state))
+                      && (our_proxy_is_on(state) || badgecade_proxy_live(state));
     // Nimbus replaced the account patch and the proxy is off: this start has neither with or without the game patch, and
     // the next start has all of it again, so taking it off (and the proxy back on) would only cost a second restart
     keep_game_patch = act_lost_this_start(state) && json_is_true(json_object_get(state, "proxyless_off"));
@@ -694,19 +622,36 @@ static char restart_why[600];
 // the first game got its sign-in from another server (022-2482, 022-5540, 004-3003, 022-2421: most of the reports of
 // (players were also without the proxy after that restart). Asked for and put on
 // here, it runs after setup's own restart. The game's patch still waits for it (decide_game_patch_hold).
-static void patches_before_restart(json_t *state, const SysInfo *info) {
-    if (json_object_get(json_object_get(state, "fixes"), "proxyless-account") || badgecade_switched_off(state)) return;
-    ui_mood("TalkEarnest_M00");
-    ui_top("Setting things up!", "Almost done! Don't turn your 3DS off, okay?");
-    proxyless_check(state, info);
-    if (!sys_exists(PROXYLESS_FILE)) return;
+// false: setup can't go on (said here). Without the proxy these patches are the only way to BadgeCade.
+static bool patches_before_restart(json_t *state, const SysInfo *info, bool again) {
+    if (json_object_get(json_object_get(state, "fixes"), "proxyless-account") || badgecade_switched_off(state)) return true;
+    for (;;) {
+        ui_mood("TalkEarnest_M00");
+        ui_top("Setting things up!", "Almost done! Don't turn your 3DS off, okay?");
+        proxyless_check(state, info);
+        if (sys_exists(PROXYLESS_FILE)) break;
+        log_line("setup: no answer about the patches");
+        ui_mood("TalkThinkCrossHand_M00");
+        ui_top("Hmm...", "I couldn't reach my arcade to finish setting things up. Your login is saved!\n\nIs your Wi-Fi on? "
+               "Try again in a moment.");
+        const char *options[] = {"Try again", "Back"};
+        if (ui_choose("Try again?", options, 2) != 0 || !aptMainLoop()) return false;
+    }
     startup_batch = true;  // (setup restarts by itself: no question from in here)
+    setup_patches = !again;  // a first setup restarts when the account patch isn't running yet: the game's goes on with it
     auto_fixes(state, info);
+    setup_patches = false;
     note_act_installed(state);
     startup_batch = false;
     restart_why[0] = 0;
-    log_line("setup: account patch %s before the restart",
-             json_object_get(json_object_get(state, "fixes"), "proxyless-account") ? "on" : "not on");
+    bool on = json_object_get(json_object_get(state, "fixes"), "proxyless-account") != NULL;
+    log_line("setup: account patch %s before the restart", on ? "on" : "not on");
+    if (on) return true;
+    ui_mood("TalkApologize_M00");
+    ui_top("Hmm...", "I couldn't put my patches on this 3DS. Its system may need an update: System Settings > Other Settings > "
+           "System Update. Then open me again!");
+    ui_ok("OK");
+    return again;
 }
 
 // 022-5432: mixed up accounts were only looked for at the next start, and put right from the one after that.
@@ -724,7 +669,7 @@ static void setup(json_t *state, bool again) {
     ui_top(again ? "Let's check everything!" : "Hey there! Howdy!",
            again ? "I'll look over your 3DS again and fix anything that's missing."
                  : "I'm the Bunny from Badge Arcade! I'll get your 3DS ready for BadgeCade: "
-                   "I check your system, install what it needs and set up your Wi-Fi. It only takes a minute!");
+                   "I check your system, install what it needs and set up your BadgeCade login. It only takes a minute!");
     const char *go[] = {"Let's go!", again ? "Back" : "Not now"};  // the Back pill when it's from More options
     if (ui_choose(again ? "Check everything?" : "Ready?", go, 2) != 0) return;
 
@@ -746,26 +691,20 @@ static void setup(json_t *state, bool again) {
         ui_ok("Next");
         if (!info.game_update) {  // the game refuses to play without its update (026-2404)
             ui_mood("TalkEarnest_M00");
-            ui_top("One thing first", "Your Badge Arcade still needs its free update, or it won't let you play. Get it from the "
-                   "Nintendo eShop now, before the proxy goes on: the eShop only works without it. (Already set up? Pick "
-                   "\"Turn the proxy off\" in me, update, then turn it back on.)");
+            ui_top("One thing first", "Your Badge Arcade still needs its free update, or it won't let you play. You can get it from "
+                   "the Nintendo eShop.");
             ui_ok("OK");
         }
     }
 
-    // "Check everything again" must preserve the proxyless setup. This pass
-    // still downloads fixes and verifies the BadgeCade app login directly,
-    // but must not prompt to configure or test the legacy Wi-Fi proxy.
-    bool proxyless_setup = again && sys_exists(PROXYLESS_FILE) &&
-                           json_is_true(json_object_get(state, "proxyless_off")) &&
-                           !json_is_true(json_object_get(state, "proxyless_fallback"));  // (back on the proxy for safety)
     char user[40] = "", password[33] = "";
     const char *saved_user = json_string_value(json_object_get(state, "username"));
     if (saved_user) snprintf(user, sizeof user, "%s", saved_user);
     // "Check everything again": the login is already on this 3DS (the Wi-Fi proxy settings keep its password, also
     // with the proxy turned off), so don't make the player type it again; ask only when it no longer works
     bool have_login = false;
-    if (again && user[0]) {
+    // (also a first setup that stopped after the login: this 3DS has its app login already)
+    if (user[0] && (again || json_object_get(state, "app_token"))) {
         for (int i = 0; i < 3 && !password[0]; i++) {
             WifiSlot w;
             if (wifi_read(i, &w) && w.proxy_pass[0] && !strcasecmp(w.proxy_user, user))
@@ -807,21 +746,10 @@ static void setup(json_t *state, bool again) {
         app_login_keep(state);
     }
 
-    int slots[3], slot_count = 0;
-    bool manual = true;
-    if (have_login && !proxyless_setup) {
-        // writing the Wi-Fi settings for you is new and only tried on a few 3DS so far: the safe way is first
-        ui_mood("ActAskTiltHead_M00");
-        ui_top("Your Wi-Fi", "The BadgeCade proxy goes in your Wi-Fi settings. I can put it in for you (I keep a copy of "
-               "your old settings first), or show you what to type yourself.");
-        const char *modes[] = {"Do it for me", "Show me how"};
-        manual = ui_choose("How should we set up your Wi-Fi?", modes, 2) == 1;
-        if (!manual) slot_count = pick_slots(slots);
-    }
-    log_line("setup: v%s, console %s, HOME v%u, game %s (update %u), luma %u.%u ini %d patching %d external %d running %d nand %d, wifi %s",
+    log_line("setup: v%s, console %s, HOME v%u, game %s (update %u), luma %u.%u ini %d patching %d external %d running %d nand %d",
              APP_VERSION, info.region, info.home_version, info.game ? info.game : "none", info.game_update,
              info.luma_major, info.luma_minor, info.luma_ini, info.luma_patching, info.luma_external, info.luma_running,
-             info.luma_nand, manual ? "manual" : "automatic");
+             info.luma_nand);
 
     ui_mood("TalkEarnest_M00");
     ui_top("Setting things up!", "Don't turn your 3DS off, okay?");
@@ -852,88 +780,26 @@ static void setup(json_t *state, bool again) {
         ui_ok("OK");
     }
 
-    long proxy_code = 0;
-    if (have_login && !proxyless_setup) {
-        ui_top("One last check...", "Asking my arcade if your login gets through the proxy.");
-        // in the background, so the screen and the Bunny keep going (it can take 10 s or more)
-        struct proxy_job pj = {user, password, 0};
-        ui_wait(proxy_job_run, &pj);
-        proxy_code = pj.code;
-        if (proxy_code == 407) {
-            ui_mood("TalkApologize_M00");
-            ui_top("Hmm...", "My arcade didn't accept that login through the proxy. Run me again and check it!");
-            ui_ok("OK");
-        } else if (proxy_code != 200) {
-            char why[160];
-            snprintf(why, sizeof why, "%s", net_error()[0] ? net_error() : "no answer");
-            ui_mood("TalkThinkCrossHand_M00");
-            ui_top("Hmm...", "I couldn't reach the proxy from here (%s). If this 3DS is on the same network as the BadgeCade server, "
-                   "tell Neo. Otherwise try again in a moment!", why);
-            ui_ok("OK");
-        }
-    }
-    bool proxy_ok = false;
-    if (have_login && manual && !proxyless_setup) show_manual_steps(user, password);
-    if (slot_count) {
-        ui_top("Your Wi-Fi", "Putting BadgeCade's proxy on your Wi-Fi, with your login. "
-               "I keep a copy of your old settings, just in case.");
-        // in the background too: writing the system settings can take a while on a real 3DS
-        struct wifi_job wj = {slots, slot_count, user, password};
-        u64 wifi_started = osGetTime();
-        ui_wait(wifi_job_run, &wj);
-        log_line("wifi: took %llu ms", (unsigned long long)(osGetTime() - wifi_started));
-        if (!wj.backed_up) {
-            ui_mood("TalkApologize_M00");
-            ui_top("Hmm...", "I couldn't save a copy of your Wi-Fi settings (%s), so I left them alone.", wj.error);
-            ui_ok("OK");
-        } else {
-            json_t *set = json_array();
-            for (int k = 0; k < slot_count; k++) {
-                if (wj.ok[k]) json_array_append_new(set, json_integer(slots[k]));
-                else {
-                    ui_mood("TalkApologize_M00");
-                    ui_top("Hmm...", "%s", wj.slot_error[k]);
-                    ui_ok("OK");
-                }
-            }
-            proxy_ok = json_array_size(set) > 0;
-            log_line("wifi: set the proxy on %zu connection(s)", json_array_size(set));
-            json_object_set_new(state, "slots", set);
-            // a 3DS on BadgeCade without the proxy (beta): the login stays in the Wi-Fi settings (for the safety net),
-            // the proxy itself stays off
-            if (sys_exists("/3ds/BadgeCade/proxyless") && json_is_true(json_object_get(state, "proxyless_off")) &&
-                !json_is_true(json_object_get(state, "proxyless_fallback")))
-                log_line("proxyless: setup leaves the proxy off: %s", set_proxy(state, false) ? "done" : "failed");
-        }
-    }
     if (have_login) {
         json_object_set_new(state, "username", json_string(user));
         json_object_set_new(state, "proxy_host", json_string(proxy_host));
         json_object_set_new(state, "proxy_port", json_integer(proxy_port));
         wifi_keep_app_login(state);
     }
-    if (proxyless_setup) {
-        // Keep every configured Wi-Fi slot proxy-free when checking/fixing a
-        // proxyless installation, including slots added since initial setup.
-        if (json_array_size(json_object_get(state, "slots")) > 0) {
-            if (!set_proxy(state, false))
-                log_line("proxyless: check-everything could not confirm proxy off");
-            else
-                log_line("proxyless: check-everything kept proxy off");
-        }
-    }
+    // once the patches run (proxyless_switch).
     memset(password, 0, sizeof password);
-    if (proxy_ok && badgecade_switched_off(state)) {
+    if (have_login && !again && badgecade_switched_off(state)) {
         // set up again after BadgeCade was switched off: it's on again, and so are its patches
         log_line("setup: BadgeCade was switched off, on again now");
         badgecade_back_on(state);
         json_object_del(state, "proxyless_fallback");
-        auto_fixes(state, &info);  // the account patch runs after the restart; the game's waits for it
-        note_act_installed(state);
     }
 
     json_object_set_new(state, "region", json_string(info.region));
-    if (have_login && !proxyless_setup) patches_before_restart(state, &info);
+    if (have_login && !patches_before_restart(state, &info, again)) {  // (it said why) the next start goes on from here
+        state_save(state);
+        return;
+    }
     bool need_id = have_login && !nnid_linked(NULL, 0);
     if (need_id && (livepatch_ready() || badgecade_proxy_live(state))) {  // already reaches BadgeCade: now
         make_network_id(state, true);
@@ -954,24 +820,21 @@ static void setup(json_t *state, bool again) {
         ui_ok("OK");
         return;
     }
-    // 022-2882: a proxy written to the Wi-Fi settings only takes effect when
-    // the 3DS connects again (88 of 104 setups: still no proxy in the same boot). Players who skipped "Restart your
-    // 3DS" went straight into Badge Arcade with neither the proxy nor the account patch, so its sign-in went to
-    // Nintendo's/Pretendo's own servers. A proxy change may restart, so OK restarts here.
-    bool restart_now = proxy_ok && proxy_is_on(state) && !badgecade_proxy_live(state);
+    // Without the proxy, Badge Arcade only reaches BadgeCade with the account patch and Luma's game patching running. When one
+    // of them waits for a restart, a player who went straight into the game would get an error (022-2882 and friends): a
+    // first setup restarts then. When both run already (livepatch.c), there is nothing to restart for.
+    bool account_on = json_object_get(json_object_get(state, "fixes"), "proxyless-account") != NULL;
+    bool restart_now = !again && account_on && (!act_running(state) || info.luma_running == 0);
     ui_mood(failed ? "TalkNod_M00" : "TalkEcstasy_M00");
     ui_top(failed ? "Mostly done!" : "All set!",
-           restart_now ? "%s\n\nI'll restart your 3DS now so the proxy works. Then open Badge Arcade. Have fun!\n\n"
-                       : "%s\n\nRestart your 3DS, then open Badge Arcade. Have fun!\n\n"
-           "From now on I'm just a little helper here: open me to check things again or uninstall.%s",
-           proxyless_setup ? "Everything is still set up without the proxy."
-           : !manual && !slot_count && have_login ? "You don't have a Wi-Fi connection saved yet, so set one up in System Settings and open me again."
-           : proxy_ok ? "Your Wi-Fi is set up with the proxy." : "",
+           "%s\n\nFrom now on I'm just a little helper here: open me to check things again or uninstall.%s",
+           restart_now ? "I'll restart your 3DS now so my patches work. Then open Badge Arcade. Have fun!"
+           : act_running(state) ? "Now open Badge Arcade. Have fun!" : "Restart your 3DS, then open Badge Arcade. Have fun!",
            !need_id ? "" : "\n\nYour 3DS has no Network ID yet. The next time your 3DS starts, open me once more and I'll make it for you.");
     ui_ok(restart_now ? "Restart" : "OK");
     if (restart_now) {
         accounts_before_restart(state);
-        log_line("setup: restarting so the new proxy setting is used (022-2882)");
+        log_line("setup: restarting so the patches run");
         APT_HardwareResetAsync();
     }
 }
@@ -1058,8 +921,7 @@ static void make_network_id(json_t *state, bool automatic) {
             return;
         }
         ui_mood("TalkApologize_M00");
-        ui_top("Your Network ID", "I can only make it while your 3DS is online through the BadgeCade proxy. Turn the proxy on "
-               "(restart after setting it up), then open me again.");
+        ui_top("Your Network ID", "I can only make it while my patches are running. Restart your 3DS, then open me again.");
         ui_ok("OK");
         return;
     }
@@ -1068,10 +930,10 @@ static void make_network_id(json_t *state, bool automatic) {
                "BadgeCade!");
     else if (nnid_region_without(region))
         ui_top("Your Network ID", "Badge Arcade needs a Nintendo Network ID, and your 3DS's System Settings can't make one. "
-               "I can make one for you on BadgeCade! Your proxy has to be on (restart after setting it up).");
+               "I can make one for you on BadgeCade!");
     else
         ui_top("Your Network ID", "Badge Arcade needs a Network ID, and your 3DS has none linked right now. I can make one for you "
-               "on BadgeCade! It works with the BadgeCade proxy on. Want one for Pretendo's other games too? Make a Pretendo "
+               "on BadgeCade! Want one for Pretendo's other games too? Make a Pretendo "
                "account at pretendo.network instead and link it in System Settings.");
     if (!automatic && !ui_yes("Make a Network ID now?")) return;
     ui_top("Your Network ID", "Making it... this can take a few seconds.");
@@ -1101,7 +963,7 @@ static void make_network_id(json_t *state, bool automatic) {
         return;
     } else {
         ui_mood("TalkApologize_M00");
-        ui_top("Hmm...", "I couldn't make it: %s\n\nCheck that the proxy is on and try again. If it keeps failing, tell Neo the error.", nnid_error());
+        ui_top("Hmm...", "I couldn't make it: %s\n\nTry again in a moment. If it keeps failing, tell Neo the error.", nnid_error());
     }
     ui_ok("OK");
 }
@@ -1120,7 +982,7 @@ static void save_network_id_password(void) {
         ui_top("Fixed!", "Your 3DS remembers the password now. Open Badge Arcade!");
     } else {
         ui_mood("TalkApologize_M00");
-        ui_top("Hmm...", "That didn't work: %s\n\nCheck the password and that the proxy is on, then try again.", nnid_error());
+        ui_top("Hmm...", "That didn't work: %s\n\nCheck the password, then try again.", nnid_error());
     }
     memset(password, 0, sizeof password);
     ui_ok("OK");
@@ -1446,7 +1308,7 @@ static void change_password(json_t *state) {
     while (!ok) {
         // no password in the Wi-Fi settings, or not the right one: a reset code from Miiverse instead
         ui_mood("TalkEarnest_M00");
-        ui_top("A reset code", "%s%sOpen Miiverse with the BadgeCade proxy on, tap My Menu, and pick \"Website password "
+        ui_top("A reset code", "%s%sOpen Miiverse, tap My Menu, and pick \"Website password "
                "reset code\". Then type the code here (it works for 15 minutes).",
                message[0] ? message : "", message[0] ? "\n\n" : "");
         code[0] = 0;

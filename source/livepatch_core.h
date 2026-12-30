@@ -9,7 +9,7 @@ struct live_record {
     uint32_t at;  // from the start of the module's code
     uint32_t size;
     const uint8_t *before, *after;
-    const uint8_t *other[2];  // or NULL: other programs' patches here that ours takes the place of (Nimbus, Roseverse)
+    uint64_t other[2];  // or 0: live_print() of other programs' patches here that ours takes the place of (Nimbus, Roseverse)
 };
 
 enum live_state {
@@ -18,10 +18,17 @@ enum live_state {
     LIVE_UNKNOWN,  // something else is there (another version, another app's patch): hands off
 };
 
+static inline uint64_t live_print(const uint8_t *data, size_t size) {
+    uint64_t print = 14695981039346656037ULL;
+    for (size_t i = 0; i < size; i++) print = (print ^ data[i]) * 1099511628211ULL;
+    return print;
+}
+
 static inline bool live_known(const uint8_t *there, const struct live_record *r) {
     if (!memcmp(there, r->before, r->size)) return true;
+    uint64_t print = live_print(there, r->size);
     for (size_t i = 0; i < sizeof r->other / sizeof *r->other; i++)
-        if (r->other[i] && !memcmp(there, r->other[i], r->size)) return true;
+        if (r->other[i] && r->other[i] == print) return true;
     return false;
 }
 

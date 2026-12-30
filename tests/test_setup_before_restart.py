@@ -18,9 +18,9 @@ def body(source: str, signature: str) -> str:
 class SetupBeforeRestart(unittest.TestCase):
     def test_account_patch_goes_on_before_the_restart(self):
         setup = body(MAIN, "static void setup(json_t *state, bool again)")
-        self.assertLess(setup.index("wifi_keep_app_login(state);"), setup.index("patches_before_restart(state, &info);"))
-        self.assertLess(setup.index("patches_before_restart(state, &info);"), setup.index("APT_HardwareResetAsync();"))
-        patches = body(MAIN, "static void patches_before_restart(json_t *state, const SysInfo *info)")
+        self.assertLess(setup.index("wifi_keep_app_login(state);"), setup.index("patches_before_restart(state, &info, again)"))
+        self.assertLess(setup.index("patches_before_restart(state, &info, again)"), setup.index("APT_HardwareResetAsync();"))
+        patches = body(MAIN, "static bool patches_before_restart(json_t *state, const SysInfo *info, bool again)")
         order = [patches.index(x) for x in ("proxyless_check(state, info);", "auto_fixes(state, info);", "note_act_installed(state);")]
         self.assertEqual(order, sorted(order))
         self.assertIn("badgecade_switched_off(state)", patches)  # the player's own choice stays
@@ -56,6 +56,29 @@ int main(void) {
         self.assertLess(helper.index("nnid_move_friends();"), helper.index("nnid_badge_home_reset_fix();"))
         self.assertEqual(helper.count("nnid_move_friends();"), 1)
         self.assertIn("if (!moving && (NNID_TEST || !nnid_linked(NULL, 0)))", helper)
+
+    def test_setup_is_proxyless_only(self):
+        """..."""
+        setup = body(MAIN, "static void setup(json_t *state, bool again)")
+        for gone in ("set_proxy", "wifi_set_proxy", "show_manual_steps", "Your Wi-Fi\"", "set up your Wi-Fi", "proxy that", "the proxy goes"):
+            self.assertNotIn(gone, setup)
+        self.assertNotIn("wifi_set_proxy(", MAIN)  # the one that turned it on
+
+    def test_without_the_patches_setup_is_not_done(self):
+        setup = body(MAIN, "static void setup(json_t *state, bool again)")
+        stop = setup.index("if (have_login && !patches_before_restart(state, &info, again))")
+        self.assertIn("return;", setup[stop:stop + 200])
+        self.assertLess(stop, setup.index('"setup_done"'))
+
+    def test_a_first_setup_puts_the_game_patch_on_and_restarts_when_needed(self):
+        hold = body(MAIN, "static void decide_game_patch_hold(json_t *state, const SysInfo *info)")
+        self.assertIn("!setup_patches", hold)
+        self.assertIn("(our_proxy_is_on(state) || badgecade_proxy_live(state))", hold)  # no proxy: nothing to wait for
+        patches = body(MAIN, "static bool patches_before_restart(json_t *state, const SysInfo *info, bool again)")
+        order = [patches.index(x) for x in ("setup_patches = !again;", "auto_fixes(state, info);", "setup_patches = false;")]
+        self.assertEqual(order, sorted(order))
+        self.assertIn("restart_now = !again && account_on && (!act_running(state) || info.luma_running == 0)",
+                      body(MAIN, "static void setup(json_t *state, bool again)"))
 
     def test_a_live_account_patch_counts_as_running(self):
         self.assertIn("livepatch_ready() || proxyless_act_active(state)", MAIN)

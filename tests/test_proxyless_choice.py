@@ -29,7 +29,7 @@ class ProxylessChoice(unittest.TestCase):
         for part in ("choice_switch_changes(", "badgecade_back_on(state);", '"plain_proxy_on", json_true()'):
             self.assertIn(part, switch)
         setup = self.body("static void setup(json_t *state, bool again) {")
-        self.assertIn("if (proxy_ok && badgecade_switched_off(state)) {", setup)
+        self.assertIn("if (have_login && !again && badgecade_switched_off(state)) {", setup)
         self.assertLess(setup.index("badgecade_back_on(state);"), setup.index("bool restart_now ="))
 
 
