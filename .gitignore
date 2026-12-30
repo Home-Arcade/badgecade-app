@@ -18,3 +18,7 @@ __pycache__/
 *.anm
 *.gif
 romfs/
+build-github/
+# (the starter's own plain icon and banner are)
+!meta/github/*.png
+!meta/github/*.wav

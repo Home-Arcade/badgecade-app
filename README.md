@@ -7,8 +7,11 @@ up [ScribbleLit](https://github.com/Home-Arcade/scribblelit) for Swapdoodle and 
 
 BadgeCade is a fan project. It is not affiliated with or endorsed by Nintendo.
 
-**Just want to play?** Follow the guide on [badgecade.com](https://badgecade.com/guide/).
-This page is the source code.
+**Just want to play?** Download
+[BadgeCade.cia](https://github.com/Home-Arcade/badgecade-app/releases/latest/download/BadgeCade.cia),
+install it with FBI and open BadgeCade with Wi-Fi on. The first time, it gets the rest of the app
+(pictures, sounds and the Bunny) from badgecade.com by itself, and from then on it is the same app
+as the website's. The [guide](https://badgecade.com/guide/) has every step.
 
 ## What's here
 
@@ -24,15 +27,17 @@ This page is the source code.
 | `source/sl_*` | ScribbleLit inside the app |
 | `patches/ssl/` | BadgeCade's own SSL patch (`build.py` makes the `.ips`) |
 | `updater/` | The small title that replaces the app during an update |
+| `github/` | The small starter that is the CIA on GitHub (`build.sh` builds it) |
 | `tests/` | Tests; the C ones run on a PC with stand-ins for the 3DS libraries |
 
 ## Building
 
 You need Docker (the `devkitpro/devkitarm` image), makerom and bannertool.
 
-    TOOLS_3DS=<folder with makerom and bannertool> ./build.sh 1.0.0
+    TOOLS_3DS=<folder with makerom and bannertool> ./github/build.sh   # the CIA on GitHub: needs nothing else
+    TOOLS_3DS=<folder with makerom and bannertool> ./build.sh 1.0.0    # the whole app
 
-The pictures, sounds and 3D model aren't in this repository, because many come from
+The whole app's pictures, sounds and 3D model aren't in this repository, because many come from
 Nintendo's game. Put your own at these places first:
 
 - `gfx/`: the pictures named in `gfx/sprites.t3s`, and the Bunny's textures (`gfx/bunny_*.png`)
