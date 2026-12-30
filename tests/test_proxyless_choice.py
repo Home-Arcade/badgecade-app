@@ -24,7 +24,11 @@ class ProxylessChoice(unittest.TestCase):
         self.assertIn("choice_at_start(", self.body("static void badgecade_recover("))
         self.assertIn('"proxyless-account")) json_object_del(state, "proxyless_installed_at");', self.body("static void badgecade_back_on(json_t *state) {"))
         move = self.body("static void pretendo_account_move(json_t *state) {")
-        self.assertLess(move.index("if (badgecade_switched_off(state)) return;"), move.index("set_proxy(state, true)"))
+        self.assertIn("if (badgecade_switched_off(state)) return;", move)
+        # nothing in the app turns the proxy on by itself, but for the server ending proxyless
+        source = (ROOT / "source/main.c").read_text()
+        self.assertEqual(source.count("set_proxy(state, true)"), 1)
+        self.assertIn("set_proxy(state, true)", source[source.index("PROXY_BACK_NOT_ALLOWED"):][:200])
         switch = self.body("static void apply_switch(")
         for part in ("choice_switch_changes(", "badgecade_back_on(state);", '"plain_proxy_on", json_true()'):
             self.assertIn(part, switch)

@@ -593,7 +593,9 @@ static void luma_check(json_t *state, const SysInfo *info) {
     log_line("luma: %u.%u game patching (file: %s, at this start: %s, external modules left unchanged)", info->luma_major,
              info->luma_minor, in_file ? "on" : info->luma_ini ? "off" : "none",
              was_in_file ? "on" : info->luma_ini ? "off" : "none");
-    if (in_file) return;  // switched on in Luma's file: they work from the next start (no restart question)
+    // switched on in Luma's file: they work from the next start (no restart question). On in the file already, and still not
+    // running: this Luma goes by its own menu, and only the player can switch it on there. Without it there are no free
+    if (in_file && !was_in_file) return;
     ui_mood("TalkEarnest_M00");
     ui_top("Luma settings", LUMA_BY_HAND);
     ui_ok("OK");
@@ -1612,7 +1614,8 @@ static bool variant_on(json_t *state, const SysInfo *info, json_t *main_fix, con
 
 static bool proxyless_complete(json_t *state, const SysInfo *info) {
     if (!info || !info->game || !manifest) return false;
-    if (!info->luma_external_running) {
+    // (switched on in the running modules now, and Luma loads them itself from the next start: that's enough)
+    if (!info->luma_external_running && !(livepatch_ready() && info->luma_external)) {
         log_line("proxyless: Luma external module loading is not active this boot; keeping the proxy enabled");
         return false;
     }
@@ -1713,12 +1716,10 @@ static void proxyless_switch(json_t *state, const SysInfo *info) {
     bool turned_off = json_is_true(json_object_get(state, "proxyless_off"));
     bool mine = json_array_size(json_object_get(state, "slots")) > 0;
     bool ready = json_is_true(json_object_get(state, "proxyless_ready"));
-    bool fallback = json_is_true(json_object_get(state, "proxyless_fallback"));
     struct proxy_facts facts = {
         .proxyless_file = tester, .off_file = sys_exists("/3ds/BadgeCade/proxyless-off"), .installed = installed,
         .complete = installed && proxyless_complete(state, info), .active = act_running(state),
-        .turned_off = turned_off, .fallback = fallback, .ready = ready, .mine = mine, .proxy_on = mine && proxy_is_on(state),
-        .manifest = manifest != NULL};
+        .turned_off = turned_off, .mine = mine, .proxy_on = mine && proxy_is_on(state)};
     enum proxy_step step = choice_proxy_step(&facts);
     if (step == PROXY_WAIT_FOR_RESTART) {
         // 022-2882: the account patch only runs after the 3DS restarts, and
@@ -1751,40 +1752,6 @@ static void proxyless_switch(json_t *state, const SysInfo *info) {
         json_object_set_new(state, "proxyless_off_at", json_integer((json_int_t)time(NULL)));
         state_save(state);
         want_restart("Your proxy was on again, so I turned it off. BadgeCade works without it.");
-    } else if (step == PROXY_BACK_PATCH_GONE) {
-        // off the proxy, but a patch it needs isn't on any more (a game or system update to another version): back
-        // on the proxy, where everything works without the patches, until they fit again
-        bool on = set_proxy(state, true);
-        log_line("proxyless: a needed patch is off now, proxy back on %s", on ? "done" : "failed");
-        if (!on) return;
-        json_object_del(state, "proxyless_off");
-        state_save(state);
-        want_restart("Some of my patches don't fit your 3DS since an update, so I put the proxy back on for now.");
-    } else if (step == PROXY_COUNT_OPENING) {
-        // safety net: Badge Arcade hasn't signed in without the proxy after a few openings of the app: the proxy
-        // comes back, so nobody is stuck; once a sign-in without it works (through the proxy too), it goes off again
-
-        // openings without a Network ID don't show anything: once there is one, it gets the whole time (one player:
-        // the ID was made minutes before the proxy came back on)
-        bool linked = nnid_linked(NULL, 0);
-        if (choice_count_restarts(linked, json_is_true(json_object_get(state, "proxyless_unlinked")))) {
-            json_object_set_new(state, "proxyless_unready", json_integer(0));
-            json_object_set_new(state, "proxyless_off_at", json_integer((json_int_t)time(NULL)));
-        }
-        if (linked) json_object_del(state, "proxyless_unlinked");
-        else json_object_set_new(state, "proxyless_unlinked", json_true());
-        json_int_t opens = json_integer_value(json_object_get(state, "proxyless_unready")) + 1;
-        json_object_set_new(state, "proxyless_unready", json_integer(opens));
-        json_int_t since = json_integer_value(json_object_get(state, "proxyless_off_at"));
-        if (!since) json_object_set_new(state, "proxyless_off_at", json_integer(since = (json_int_t)time(NULL)));
-        state_save(state);
-        if (opens >= 4 && (json_int_t)time(NULL) - since >= 6 * 3600 && mine && set_proxy(state, true)) {
-            log_line("proxyless: no sign-in without the proxy after %d openings: proxy back on", (int)opens);
-            json_object_del(state, "proxyless_off");
-            json_object_set_new(state, "proxyless_fallback", json_true());
-            state_save(state);
-            want_restart("Badge Arcade hasn't signed in without the proxy yet, so I put the proxy back on for now.");
-        }
     } else if (step == PROXY_BACK_NOT_ALLOWED) {
         bool on = !mine || proxy_is_on(state) || set_proxy(state, true);
         log_line("proxyless: test over, proxy back on %s", on ? "done" : "failed");
@@ -1806,8 +1773,7 @@ static bool network_id_made_here(json_t *state) {
 
 // Pretendo mode with a Network ID BadgeCade made: that slot is for the player's Pretendo account, and ours
 // only works with the proxy on (Juxtaposition and Pretendo's games asked for a password no one has).
-// One question; the app takes ours off, turns the proxy off and restarts. The next time it opens with a
-// Pretendo account linked, it turns the proxy back on by itself (Badge Arcade works with a Pretendo account).
+// One question; the app takes ours off and restarts, and the player signs in with their own.
 static void pretendo_account_move(json_t *state) {
     bool waiting = json_is_true(json_object_get(state, "pnid_move"));
     if (waiting) {
@@ -1816,21 +1782,16 @@ static void pretendo_account_move(json_t *state) {
         state_save(state);
         // BadgeCade switched off since: plain Pretendo stays off the proxy (badgecade_recover would read it as on)
         if (badgecade_switched_off(state)) return;
-        bool on = set_proxy(state, true);
         ui_mood("TalkEcstasy_M00");
-        ui_top("All set!", on ? "Your Pretendo account is linked, and I turned the proxy back on. Restarting your 3DS now, "
-                                "then Badge Arcade and Pretendo both work."
-                              : "Your Pretendo account is linked! Now set your Wi-Fi's Proxy Settings back to Yes "
-                                "(proxy.badgecade.com, port 8080) and restart.");
-        ui_ok(on ? "Restart" : "OK");
-        if (on) APT_HardwareResetAsync();
+        ui_top("All set!", "Your Pretendo account is linked! Badge Arcade and Pretendo both work now.");
+        ui_ok("OK");
         return;
     }
     if (json_is_true(json_object_get(state, "pnid_move_no")) || !nnid_pretendo_mode() || !nnid_linked(NULL, 0)
         || !network_id_made_here(state))
         return;
     ui_mood("TalkEarnest_M00");
-    ui_top("Your Pretendo account", "Pretendo mode is using a Network ID I made, and that one only works with the proxy on. "
+    ui_top("Your Pretendo account", "Pretendo mode is using a Network ID I made, and Pretendo doesn't know that one. "
            "Got a Pretendo account? I can set it up here so Juxtaposition and Pretendo's games work too.");
     const char *choices[] = {"Use my Pretendo account", "Keep it as it is"};
     if (ui_choose("Use your Pretendo account here?", choices, 2) != 0) {
@@ -1846,15 +1807,13 @@ static void pretendo_account_move(json_t *state) {
     }
     json_object_set_new(state, "pnid_move", json_true());
     state_save(state);
-    bool off = set_proxy(state, false);
+    bool off = !proxy_is_on(state) || set_proxy(state, false);
+    log_line("pretendo account: proxy off %s", off ? "done" : "failed");
     ui_mood("TalkNod_M00");
-    ui_top("Almost done!", off ? "I took my Network ID off and turned the proxy off. After the restart, go to System Settings > "
-                                 "Nintendo Network ID Settings and sign in with your Pretendo account. Then open me again "
-                                 "and I'll turn the proxy back on."
-                               : "I took my Network ID off. Set your Wi-Fi's Proxy Settings to No, restart, then sign in with "
-                                 "your Pretendo account in System Settings > Nintendo Network ID Settings. Open me again after.");
-    ui_ok(off ? "Restart" : "OK");
-    if (off) APT_HardwareResetAsync();
+    ui_top("Almost done!", "I took my Network ID off. After the restart, go to System Settings > Nintendo Network ID Settings "
+           "and sign in with your Pretendo account. Then open me once more!");
+    ui_ok("Restart");
+    APT_HardwareResetAsync();
 }
 
 static void toggle_proxy(json_t *state) {
@@ -2186,10 +2145,12 @@ static void auto_fixes(json_t *state, const SysInfo *info) {
         want_restart("I put new patches on.");  // (noted in the log only, see ask_restart)
         if (!startup_batch) ask_restart();
     }
-    // the account patch went on just now and runs already: the game patch that waited for it goes on too
-    if (job.changed && hold_game_patch) {
+    // the account patch went on just now: switched on in the running module too, so nothing waits for a restart; and the
+    // game patch that waited for it goes on
+    if (job.changed && !auto_quiet && !act_running(state)) {
+        bool held = hold_game_patch;
         live_patches(state, info);
-        if (livepatch_ready()) auto_fixes(state, info);
+        if (held && livepatch_ready()) auto_fixes(state, info);
     }
 }
 
@@ -2602,7 +2563,12 @@ static void helper(json_t *state, const SysInfo *start_info) {
     badgecade_recover(state);
     apply_and_point_games(state, &info);
     proxyless_switch(state, &info);
+    bool external_was = luma_external_repaired(state);
     luma_check(state, &info);
+    if (info.luma_ini && !info.luma_external && !external_was && luma_external_repaired(state)) {
+        info.luma_external = true;
+        proxyless_switch(state, &info);
+    }
     bool moving = false;
     if (nnid_fix_accounts()) {  // 022-5432 everywhere until this 3DS restarts
         want_restart("Your 3DS's accounts were mixed up (error 022-5432), so I fixed them.");
@@ -2654,8 +2620,8 @@ static void helper(json_t *state, const SysInfo *start_info) {
             } else if (!json_is_true(json_object_get(state, "pretendo_id_told"))) {
                 ui_mood("TalkEarnest_M00");
                 ui_top("Your Pretendo account", "Your 3DS is in Pretendo mode and has no Pretendo account linked. Badge Arcade "
-                       "works with one! Make it at pretendo.network, turn the proxy off, link it in System Settings > Nintendo "
-                       "Network ID Settings, then turn the proxy back on. Or switch Nimbus to Nintendo mode and open me again.");
+                       "works with one! Make it at pretendo.network, link it in System Settings > Nintendo "
+                       "Network ID Settings, then open me again. Or switch Nimbus to Nintendo mode and open me again.");
                 ui_ok("OK");
                 json_object_set_new(state, "pretendo_id_told", json_true());
                 state_save(state);

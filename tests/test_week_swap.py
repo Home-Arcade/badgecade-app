@@ -41,8 +41,9 @@ static json_t *json_object_get(const json_t *o, const char *k) {
 #define log_line(...) (printf("# " __VA_ARGS__), printf("\n"))
 static bool week, hold_game_patch, keep_game_patch;
 static bool sys_exists(const char *p) { return !strcmp(p, "WEEK") ? week : !strcmp(p, "/3ds/BadgeCade/proxyless"); }
+static int livepatch_ready(void) { return 0; }
 typedef struct { const char *region, *game, *language; u64 home_title; bool has_game[3], luma_external_running;
-    u16 game_update, home_version, nim_version, act_version, boss_version; int luma_running; } SysInfo;
+    u16 game_update, home_version, nim_version, act_version, boss_version; int luma_running; bool luma_external; } SysInfo;
 static bool fix_file_replaced(json_t *f) { return false; }
 static bool setup_ips_missing(json_t *f) { return false; }
 static bool auto_if_free(json_t *f) { return false; }
@@ -117,8 +118,8 @@ class WeekSwap(unittest.TestCase):
                             if app == "new":  # 022-5540: no game patch while the account patch isn't running
                                 self.assertEqual((got["held"], got["after held"][0]), ([["-" + week], False], ["+" + week]))
 
-    def test_without_game_patching_the_proxy_comes_back(self):
-        """Luma ran without game patching, the system modules' patches worked. Sign-in was fine
+    def test_without_game_patching_the_proxy_does_not_go_off(self):
+        """
         without the proxy, so it went off, and the purchase screen asked Nintendo: balance 0.00 ("Insufficient Funds")."""
         for path, fixes in self.lists.items():
             for region in CONSOLES:

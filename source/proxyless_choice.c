@@ -9,15 +9,13 @@ bool choice_switch_changes(bool badgecade, bool was_badgecade, bool proxy, bool 
     return badgecade != was_badgecade || proxy != was_proxy || (badgecade && !proxyless_file);
 }
 
+// Only ever off: the app used to put the proxy back on by itself (Badge Arcade not played for a while, or a patch it had
+// taken off itself for a moment), and 3DSes got stuck on it. The one way back is the server ending BadgeCade without it.
 enum proxy_step choice_proxy_step(const struct proxy_facts *f) {
     bool complete = f->installed && f->complete;
-    if (f->proxyless_file && complete && !f->turned_off && (!f->fallback || f->ready))
-        return f->active ? PROXY_OFF : PROXY_WAIT_FOR_RESTART;
-    if (f->proxyless_file && complete && f->turned_off && !f->fallback && f->mine && f->proxy_on) return PROXY_OFF_AGAIN;
-    if (f->proxyless_file && f->turned_off && f->manifest && !complete && f->mine && !f->proxy_on) return PROXY_BACK_PATCH_GONE;
-    if (f->proxyless_file && f->installed && f->turned_off && !f->ready) return PROXY_COUNT_OPENING;
+    if (f->proxyless_file && complete && !f->turned_off) return f->active ? PROXY_OFF : PROXY_WAIT_FOR_RESTART;
+    // (with the patches gone, a proxy the player put on by hand is all they have: it stays)
+    if (f->proxyless_file && complete && f->active && f->turned_off && f->mine && f->proxy_on) return PROXY_OFF_AGAIN;
     if (!f->proxyless_file && f->turned_off && !f->off_file) return PROXY_BACK_NOT_ALLOWED;
     return PROXY_KEEP;
 }
-
-bool choice_count_restarts(bool linked, bool was_unlinked) { return linked && was_unlinked; }

@@ -766,6 +766,7 @@ void ui_say(const char *fmt, ...) {
 }
 
 struct progress { const char *what; double done, total, speed_kib; };  // total < 0: finished
+#define WORDS_IN_MS 400  // (they take 180 ms, after the bubble)
 #define READ_MS 5000  // a quick download's screen stays up this long, so it can be read
 
 static void draw_progress(void *arg) {
@@ -1207,6 +1208,8 @@ void ui_ok(const char *fmt, ...) {
 
 bool ui_keyboard(const char *hint, char *out, size_t size, bool password) {
     reveal();
+    // the keyboard stops the top screen where it is: the Bunny's words must have faded in, or the player types next to an
+    while (!quiet && osGetTime() - top_changed < WORDS_IN_MS && aptMainLoop()) frame(NULL, NULL);
     SwkbdState kb;
     swkbdInit(&kb, SWKBD_TYPE_NORMAL, 2, (int)size - 1);
     swkbdSetHintText(&kb, hint);

@@ -21,17 +21,12 @@ enum proxy_step {
     PROXY_WAIT_FOR_RESTART,  // the account patch runs from the next start: the proxy stays on until then
     PROXY_OFF,               // the patches run: the proxy goes off
     PROXY_OFF_AGAIN,         // it came back on by itself
-    PROXY_BACK_PATCH_GONE,   // a needed patch doesn't fit any more: back on the proxy
-    PROXY_COUNT_OPENING,     // off, and no sign-in seen yet: the safety net counts
     PROXY_BACK_NOT_ALLOWED,  // the server ended it
 };
 struct proxy_facts {
     bool proxyless_file, off_file;     // the files "proxyless" and "proxyless-off"
     bool installed, complete, active;  // the account patch is on; every patch is; the account patch runs in this start
-    bool turned_off, fallback, ready;  // the app turned the proxy off; the safety net put it back; a sign-in was seen
-    bool mine, proxy_on, manifest;     // the app wrote the Wi-Fi's proxy; it's on; setup.json is there
+    bool turned_off;                   // the app turned the proxy off
+    bool mine, proxy_on;               // the app wrote the Wi-Fi's proxy; it's on
 };
 enum proxy_step choice_proxy_step(const struct proxy_facts *f);
-
-// the safety net: openings without a Network ID say nothing about the sign-in. The count starts over once there is one.
-bool choice_count_restarts(bool linked, bool was_unlinked);

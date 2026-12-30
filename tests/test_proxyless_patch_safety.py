@@ -29,7 +29,7 @@ class LumaModuleSafetyTest(unittest.TestCase):
         source = (SOURCE / "main.c").read_text()
         start = source.index("static bool proxyless_complete(")
         body = source[start:source.index("\n}", start) + 2]
-        self.assertIn("if (!info->luma_external_running)", body)
+        self.assertIn("if (!info->luma_external_running && !(livepatch_ready() && info->luma_external))", body)
         self.assertIn("keeping the proxy enabled", body)
 
     def test_scribblelit_does_not_silently_enable_external_modules(self):
