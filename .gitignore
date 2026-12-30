@@ -1,0 +1,20 @@
+build/
+*.3dsx
+*.smdh
+*.elf
+*.cia
+romfs/gfx/
+*.part
+build-updater/
+build-meta/
+*.elf
+romfs/updater.cia
+__pycache__/
+# the pictures, sounds and 3D model aren't part of this repository
+*.png
+*.wav
+*.cgfx
+*.gltf
+*.anm
+*.gif
+romfs/

@@ -1,0 +1,10 @@
+--atlas -f rgba8888 -z auto --border=edge
+bg_top.png
+bg_bottom.png
+badge.png
+logo_nintendo.png
+logo_pretendo.png
+circle.png
+xmark.png
+board.png
+sticker.png
