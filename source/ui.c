@@ -610,6 +610,8 @@ static void reveal(void) {
     music_mute(false);
 }
 
+void ui_reveal(void) { reveal(); }
+
 // lays out one block of the bubble's (already wrapped) text, each line centred on x 200, starting at y0
 static void bubble_layout(const char *text, float scale, float y0) {
     static char line[512], seg[512], blue[512];
@@ -788,6 +790,9 @@ static void draw_progress(void *arg) {
     }
 }
 
+static volatile bool work_closed;
+bool ui_work_closed(void) { return work_closed; }
+
 static volatile int work_steps, work_done;
 static volatile float work_part;
 
@@ -854,6 +859,7 @@ static void work_run(void (*job)(void *), void *arg, const char *jump) {
     svcGetThreadPriority(&priority, CUR_THREAD_HANDLE);
     work_steps = work_done = 0;
     work_part = 0;
+    work_closed = false;
     work_running = true;
     // ahead of this thread: the job (downloads, installs, patches: mostly waiting on the SD card, the network or the
     // system) goes as fast as it can, and the screen is drawn whenever it waits. It used to run behind the drawing
@@ -874,7 +880,7 @@ static void work_run(void (*job)(void *), void *arg, const char *jump) {
     if (bunny_ok && jump) bunny_act(jump);
     while (!w.finished) {
         if (open) open = aptMainLoop();  // closing: stop drawing, wait for the job below
-        if (!open) { svcSleepThread(50000000LL); continue; }
+        if (!open) { work_closed = true; svcSleepThread(50000000LL); continue; }
         float target = work_steps > 0 ? (work_done + work_part) / work_steps : 0;
         if (target > 1) target = 1;
         shown += (target - shown) * 0.12f;

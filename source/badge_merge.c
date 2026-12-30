@@ -81,6 +81,23 @@ int bm_homebrew_badge_position(const uint8_t *mng, int record) {
     return pos;
 }
 
+int bm_homebrew_run(const uint8_t *mng, int *record, int max, uint16_t *slot) {
+    uint32_t n;
+    memcpy(&n, mng + 0x08, 4);
+    if (n > BM_MAX_BADGES) n = BM_MAX_BADGES;
+    int count = 0;
+    for (; *record < (int)n && count < max; (*record)++) {
+        if (!bm_is_homebrew(mng, *record)) continue;
+        uint16_t at;
+        memcpy(&at, mng + 0x3E8 + *record * 0x28 + 0x0C, 2);
+        if (at >= BM_MAX_BADGES) return count ? count : -1;
+        if (!count) *slot = at;
+        else if (at != *slot + count) break;
+        count++;
+    }
+    return count;
+}
+
 static uint32_t fnv(uint32_t h, const uint8_t *p, size_t n) {
     while (n--) { h ^= *p++; h *= 16777619u; }
     return h;

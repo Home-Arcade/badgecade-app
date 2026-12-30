@@ -7,6 +7,8 @@ void ui_init(void);
 void ui_exit(void);
 void ui_top(const char *title, const char *fmt, ...);   // the Bunny says a new thing (title + text)
 void ui_mood(const char *move);                           // his move for the next ui_top ("TalkApologize_M00"...)
+void ui_reveal(void);   // a long start-up step: the black start ends here, so its screen shows
+bool ui_work_closed(void);  // the app is being closed while a ui_work job runs: the job should stop
 void ui_black(void);    // both screens fade to black and stay black (like a restart) until ui_unblack()
 void ui_unblack(void);
 void ui_say(const char *fmt, ...);                       // add a line to the top screen

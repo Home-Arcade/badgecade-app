@@ -3,6 +3,7 @@
 #include "sys.h"
 #include "badge_home.h"
 #include "badge_merge.h"
+#include "ui.h"
 #include <sys/stat.h>
 #include <stdlib.h>
 #include <strings.h>
@@ -922,10 +923,21 @@ static int homebrew_look(Handle df, const u8 *mng, u8 *block, u32 *hash) {
     return 1;
 }
 
-// the homebrew sets and badges of `mng`, from BadgeData, to homebrew.dat
+// the homebrew sets and badges of `mng`, from BadgeData, to homebrew.dat. A full box is 14 MB: a badge at a time
+// (3 small reads each) took 25-90 s, so neighbours are read together
+#define KEEP_BADGES 32
 static int homebrew_keep(Handle df, const u8 *mng, u8 *block) {
-    FILE *f = fopen(HB_DAT ".tmp", "wb");
-    if (!f) return 0;
+    int most = KEEP_BADGES;
+    u8 *in = NULL, *joined = NULL;
+    for (; most; most /= 2) {
+        in = malloc(most * BM_BIG_SIZE);
+        joined = malloc(most * BM_BADGE_DATA_SIZE);
+        if (in && joined) break;
+        free(in); free(joined);
+        in = joined = NULL;
+    }
+    FILE *f = most ? fopen(HB_DAT ".tmp", "wb") : NULL;
+    if (!f) { free(in); free(joined); return 0; }
     int ok = 1;
     for (int s = 0; ok && s < BM_MAX_SETS; s++) {
         if (bm_homebrew_set_position(mng, s) < 0) continue;
@@ -935,22 +947,31 @@ static int homebrew_keep(Handle df, const u8 *mng, u8 *block) {
              && ext_io(df, 0, BM_SET_ICON_AT(place), block + BM_NAME_SIZE, BM_SET_ICON_SIZE)
              && fwrite(block, 1, BM_SET_DATA_SIZE, f) == BM_SET_DATA_SIZE;
     }
-    u32 n = 0;
-    memcpy(&n, mng + 0x08, 4);
-    if (n > BM_MAX_BADGES) n = BM_MAX_BADGES;
-    for (u32 r = 0; ok && r < n; r++) {
-        if (!bm_is_homebrew(mng, (int)r)) continue;
-        u16 slot;
-        memcpy(&slot, mng + 0x3E8 + r * 0x28 + 0x0C, 2);
-        ok = slot < BM_MAX_BADGES && ext_io(df, 0, BM_NAME_AT(slot), block, BM_NAME_SIZE)
-             && ext_io(df, 0, BM_BIG_AT(slot), block + BM_NAME_SIZE, BM_BIG_SIZE)
-             && ext_io(df, 0, BM_SMALL_AT(slot), block + BM_NAME_SIZE + BM_BIG_SIZE, BM_SMALL_SIZE)
-             && fwrite(block, 1, BM_BADGE_DATA_SIZE, f) == BM_BADGE_DATA_SIZE;
+    static const struct { u32 at, size, to; } PART[3] = {
+        {BM_NAME_AT(0), BM_NAME_SIZE, 0},
+        {BM_BIG_AT(0), BM_BIG_SIZE, BM_NAME_SIZE},
+        {BM_SMALL_AT(0), BM_SMALL_SIZE, BM_NAME_SIZE + BM_BIG_SIZE},
+    };
+    int record = 0, count = 0;
+    u32 kept = 0, total = 0;
+    memcpy(&total, mng + 0x08, 4);
+    u16 slot = 0;
+    while (ok && (count = bm_homebrew_run(mng, &record, most, &slot)) > 0) {
+        for (int p = 0; ok && p < 3; p++) {
+            ok = ext_io(df, 0, PART[p].at + (u64)slot * PART[p].size, in, count * PART[p].size);
+            for (int i = 0; ok && i < count; i++)
+                memcpy(joined + i * BM_BADGE_DATA_SIZE + PART[p].to, in + i * PART[p].size, PART[p].size);
+        }
+        ok = ok && fwrite(joined, BM_BADGE_DATA_SIZE, count, f) == (size_t)count && !ui_work_closed();
+        kept += count;
+        ui_progress("", kept, total, 0);
     }
+    if (count < 0) ok = 0;
     if (fflush(f) != 0) ok = 0;
     if (fclose(f) != 0) ok = 0;
     if (ok) { remove(HB_DAT); ok = rename(HB_DAT ".tmp", HB_DAT) == 0; }
     if (!ok) remove(HB_DAT ".tmp");
+    free(in); free(joined);
     return ok;
 }
 
@@ -961,13 +982,34 @@ static int official_keep(Handle df, u8 *block, u32 block_size) {
     int ok = 1;
     for (u32 at = 0; ok && at < BM_DATA_SIZE; at += block_size) {
         u32 n = BM_DATA_SIZE - at < block_size ? BM_DATA_SIZE - at : block_size;
-        ok = ext_io(df, 0, at, block, n) && fwrite(block, 1, n, f) == n;
+        ok = ext_io(df, 0, at, block, n) && fwrite(block, 1, n, f) == n && !ui_work_closed();
+        ui_progress("", at + n, BM_DATA_SIZE, 0);
     }
     if (fflush(f) != 0) ok = 0;
     if (fclose(f) != 0) ok = 0;
     if (ok) { remove(OFF_DAT); ok = rename(OFF_DAT ".tmp", OFF_DAT) == 0; }
     if (!ok) remove(OFF_DAT ".tmp");
     return ok;
+}
+
+// the screen comes on with a bar. Closing the app stops the copy; the next start makes it.
+struct keep_job { Handle df; const u8 *mng; u8 *block; u32 block_size; int official, ok; };
+
+static void keep_run(void *arg) {
+    struct keep_job *job = arg;
+    ui_work_steps(1);
+    job->ok = job->official ? official_keep(job->df, job->block, job->block_size) : homebrew_keep(job->df, job->mng, job->block);
+    ui_work_tick();
+}
+
+static int keep_on_screen(struct keep_job job) {
+    u64 started = osGetTime();
+    ui_reveal();
+    ui_top("Your badges", "I'm making a copy of your badges, so none of them get lost. This can take a minute!");
+    ui_work(keep_run, &job);
+    log_line("badges: copy %s after %llu ms", job.ok ? "done" : ui_work_closed() ? "stopped (app closed)" : "failed",
+             (unsigned long long)(osGetTime() - started));
+    return job.ok;
 }
 
 static int sd_copy_to_ext(FILE *from, long at, Handle df, u64 to, u8 *block, u32 n) {
@@ -1016,7 +1058,7 @@ int nnid_badge_homebrew_merge(void) {
         if (!homebrew_look(df, cur, block, &look)) { log_line("badges: couldn't read the homebrew badges"); goto done; }
         sig = bm_homebrew_signature(cur, look);
         if (!have_hb || !sd_read_all(HB_SIG, &kept, 4) || kept != sig) {
-            if (!homebrew_keep(df, cur, block) || !sd_write_all(HB_MNG, cur, BM_MNG_SIZE) || !sd_write_all(HB_SIG, &sig, 4)) {
+            if (!keep_on_screen((struct keep_job){df, cur, block, BLOCK, 0, 0}) || !sd_write_all(HB_MNG, cur, BM_MNG_SIZE) || !sd_write_all(HB_SIG, &sig, 4)) {
                 log_line("badges: couldn't keep a copy of the homebrew badges; left alone");
                 remove(HB_SIG);
                 goto done;
@@ -1033,7 +1075,7 @@ int nnid_badge_homebrew_merge(void) {
         if (probe) fclose(probe);
         if (!have_off || !probe || bm_official_signature(offm) != bm_official_signature(cur)) {
             remove(OFF_MNG);  // never a new index with old pictures
-            if (official_keep(df, block, BLOCK) && sd_write_all(OFF_MNG, cur, BM_MNG_SIZE))
+            if (keep_on_screen((struct keep_job){df, cur, block, BLOCK, 1, 0}) && sd_write_all(OFF_MNG, cur, BM_MNG_SIZE))
                 log_line("badges: Badge Arcade's %d badges kept on the SD card", sc.official);
             else
                 log_line("badges: couldn't keep a copy of Badge Arcade's badges");

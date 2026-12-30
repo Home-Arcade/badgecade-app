@@ -59,6 +59,8 @@ void bm_scan(const uint8_t *mng, bm_scan_t *out);
 // SD card copy keeps their pictures in. -1 when not homebrew.
 int bm_homebrew_set_position(const uint8_t *mng, int set);
 int bm_homebrew_badge_position(const uint8_t *mng, int record);
+// how many, the first one's slot in *slot, and *record moved past them. 0 = no more; -1 = a slot out of range.
+int bm_homebrew_run(const uint8_t *mng, int *record, int max, uint16_t *slot);
 // What the homebrew badges are (ids, names and small pictures are hashed by the caller into `extra`):
 // changes when a tool installs other badges, not when this merge moves them.
 uint32_t bm_homebrew_signature(const uint8_t *mng, uint32_t extra);
