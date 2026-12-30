@@ -22,6 +22,7 @@ This page is the source code.
 | `source/badge_*.c` | HOME Menu badge files |
 | `source/autoreport.c`, `luma_dumps.c` | Error and crash reports |
 | `source/sl_*` | ScribbleLit inside the app |
+| `patches/ssl/` | BadgeCade's own SSL patch (`build.py` makes the `.ips`) |
 | `updater/` | The small title that replaces the app during an update |
 | `tests/` | Tests; the C ones run on a PC with stand-ins for the 3DS libraries |
 

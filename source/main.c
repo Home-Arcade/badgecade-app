@@ -651,6 +651,7 @@ static void luma_check(json_t *state, const SysInfo *info) {
         return;
     }
     bool in_file = info->luma_ini && info->luma_patching;
+    bool was_in_file = in_file;  // on in the file, yet this start runs without it: this Luma doesn't use the file as it is
     if (info->luma_ini && !in_file && sys_luma_enable()) {
         json_object_set_new(state, "luma_changed", json_true());
         in_file = true;
@@ -661,8 +662,9 @@ static void luma_check(json_t *state, const SysInfo *info) {
         log_line("luma: %u.%u game patching switched on in /luma/config.bin", info->luma_major, info->luma_minor);
         in_file = true;
     }
-    log_line("luma: %u.%u game patching (file: %s, external modules left unchanged)", info->luma_major, info->luma_minor,
-             in_file ? "on" : info->luma_ini ? "off" : "none");
+    log_line("luma: %u.%u game patching (file: %s, at this start: %s, external modules left unchanged)", info->luma_major,
+             info->luma_minor, in_file ? "on" : info->luma_ini ? "off" : "none",
+             was_in_file ? "on" : info->luma_ini ? "off" : "none");
     if (in_file) return;  // switched on in Luma's file: they work from the next start (no restart question)
     ui_mood("TalkEarnest_M00");
     ui_top("Luma settings", LUMA_BY_HAND);
@@ -1750,6 +1752,14 @@ static bool proxyless_complete(json_t *state, const SysInfo *info) {
     if (!info || !info->game || !manifest) return false;
     if (!info->luma_external_running) {
         log_line("proxyless: Luma external module loading is not active this boot; keeping the proxy enabled");
+        return false;
+    }
+    // The purchase screen, the game and the Theme Shop are ordinary programs: their patches need Luma's game patching. With
+    // only the system modules patched, Badge Arcade signs in without the proxy, but the purchase screen asks Nintendo:
+    // "Insufficient Funds", balance 0.00, no free plays, no Miiverse. The proxy
+    // needs none of those patches, so it stays on (or comes back) until game patching runs. -1: a Luma that can't tell.
+    if (info->luma_running == 0) {
+        log_line("proxyless: Luma's game patching is not active this boot; keeping the proxy enabled");
         return false;
     }
     char home[17];

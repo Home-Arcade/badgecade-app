@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Writes source/livepatch_data.h: the SSL and account patches as (original bytes, patched bytes), for source/livepatch.c.
     python3 tools/make_livepatch_data.py SSL_CODE ACT_CODE     # the two modules' plain .code (ssl v9, act v9216)
-The patched bytes are the ones BadgeCade already installs: /files/0004013000002F02.ips and setup.json's proxyless-account."""
+The patched bytes are the ones BadgeCade installs: patches/ssl/0004013000002F02.ips (the site serves the same file as
+/files/0004013000002F02.ips) and setup.json's proxyless-account."""
 import json
 import sys
 from pathlib import Path
@@ -13,6 +14,8 @@ NIMBUS_ACT = {0xE4F8: bytes.fromhex(
     "1fb5041c684602a901aaf6f71dff68460078002801d104a100e00da10022201d00f016fc00201fbd"
     "68747470733a2f2f6163636f756e742e6e696e74656e646f2e6e65742f76312f6170692f00000000"
     "68747470733a2f2f6163636f756e742e70726574656e646f2e63632f76312f6170692f00")}
+# The SSL patch BadgeCade installed before it had its own, which is also Nimbus's (3DS-SSL-Patch): many 3DSes start with it.
+NIMBUS_SSL = {0x6C56: bytes.fromhex("e71df9373a1b90181b300543bd62002e04d0201c2030311c")}
 # Roseverse's patcher writes its own account patch over ours too, and it was running on a 3DS that kept getting 022-2482
 #. Its code sits where ours goes, and it adds a branch to it at 0x1BCE2:
 # that one goes back to Nintendo's bytes, or it would jump into the middle of our code (act crash E0A14C70).
@@ -34,7 +37,7 @@ def ips(blob: bytes):
 ssl, act = (Path(p).read_bytes() for p in sys.argv[1:3])
 fix = next(f for f in json.loads((SITE / "app/setup.json").read_text())["fixes"] if f["id"] == "proxyless-account")
 records = {
-    "ssl": (ssl, ips((SITE / "files/0004013000002F02.ips").read_bytes())),
+    "ssl": (ssl, ips((HERE / "patches/ssl/0004013000002F02.ips").read_bytes())),
     "act": (act, [(r["addr"], bytes.fromhex(r["data"])) for s in fix["install"] if s["type"] == "ips_add"
                   and s["path"].endswith("0004013000003802.ips") for r in s["records"]]),
 }
@@ -53,6 +56,8 @@ for name, (code, recs) in records.items():
         others = []
         if name == "act":
             others = [b for b in dict.fromkeys((NIMBUS_ACT.get(at), bytes(rose[at:at + len(new)]))) if b and b not in (old, new)]
+        if name == "ssl":
+            others = [NIMBUS_SSL[at]]
         assert len(others) <= 2 and all(len(b) == len(new) for b in others), hex(at)
         table.append(f"    {{0x{at:05X}, {len(new)}, {name}_old{i}, {name}_new{i}, " + "{" +
                      (", ".join(f"{name}_other{i}_{k}" for k in range(len(others))) or "NULL") + "}},")

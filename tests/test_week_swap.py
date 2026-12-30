@@ -42,7 +42,7 @@ static json_t *json_object_get(const json_t *o, const char *k) {
 static bool week, hold_game_patch, keep_game_patch;
 static bool sys_exists(const char *p) { return !strcmp(p, "WEEK") ? week : !strcmp(p, "/3ds/BadgeCade/proxyless"); }
 typedef struct { const char *region, *game, *language; u64 home_title; bool has_game[3], luma_external_running;
-    u16 game_update, home_version, nim_version, act_version, boss_version; } SysInfo;
+    u16 game_update, home_version, nim_version, act_version, boss_version; int luma_running; } SysInfo;
 static bool fix_file_replaced(json_t *f) { return false; }
 static bool setup_ips_missing(json_t *f) { return false; }
 static bool auto_if_free(json_t *f) { return false; }
@@ -62,7 +62,7 @@ static void start(const char *name, const SysInfo *info) {
     printf(" ;\n"); bool c = proxyless_complete(&state, info); printf("%s=%d\n", name, c);
 }
 int main(int argc, char **argv) {
-    SysInfo i = {argv[1], argv[1], "en", strtoull(argv[2], 0, 16), {0}, true, atoi(argv[3]), atoi(argv[4]), 14341, 9216, 14337};
+    SysInfo i = {argv[1], argv[1], "en", strtoull(argv[2], 0, 16), {0}, true, atoi(argv[3]), atoi(argv[4]), 14341, 9216, 14337, argc > 5 ? atoi(argv[5]) : 1};
     i.has_game[!strcmp(argv[1], "USA") ? 0 : !strcmp(argv[1], "EUR") ? 1 : 2] = true;
     start("first", &i); start("again", &i);
     week = true; start("chosen", &i); start("chosen again", &i);
@@ -73,13 +73,13 @@ int main(int argc, char **argv) {
 ''')
 
 
-def run(fixes, app, region) -> dict:
+def run(fixes, app, region, luma_running=1) -> dict:
     with tempfile.TemporaryDirectory() as folder:
         source = Path(folder) / "t.c"
         source.write_text(program(fixes, app))
         subprocess.run(["gcc", "-O1", "-w", "-o", f"{folder}/t", str(source)], check=True)
         home, update, version = CONSOLES[region]
-        text = subprocess.run([f"{folder}/t", region, home, str(update), str(version)], check=True, capture_output=True, text=True).stdout
+        text = subprocess.run([f"{folder}/t", region, home, str(update), str(version), str(luma_running)], check=True, capture_output=True, text=True).stdout
     out = {}
     for line in text.splitlines():
         if line.startswith("#"):
@@ -116,6 +116,18 @@ class WeekSwap(unittest.TestCase):
                             self.assertEqual((got["chosen again"][0], got["kept"][0], got["back again"][0]), ([], [], []))
                             if app == "new":  # 022-5540: no game patch while the account patch isn't running
                                 self.assertEqual((got["held"], got["after held"][0]), ([["-" + week], False], ["+" + week]))
+
+    def test_without_game_patching_the_proxy_comes_back(self):
+        """Luma ran without game patching, the system modules' patches worked. Sign-in was fine
+        without the proxy, so it went off, and the purchase screen asked Nintendo: balance 0.00 ("Insufficient Funds")."""
+        for path, fixes in self.lists.items():
+            for region in CONSOLES:
+                with self.subTest(path=path, region=region):
+                    off = run(fixes, "new", region, 0)
+                    self.assertFalse(off["first"][1] or off["again"][1])
+                    self.assertIn("game patching is not active", off["log"][0])
+                    self.assertTrue(run(fixes, "new", region, 1)["again"][1])
+                    self.assertTrue(run(fixes, "new", region, -1)["again"][1])  # a Luma that can't tell: as before
 
     def test_the_marker_can_be_seen(self):
         """sys_exists() adds "sdmc:": with it in the path already, the answer was always no and no 3DS ever swapped (3.1.12)"""
