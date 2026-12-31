@@ -1958,6 +1958,7 @@ static int auto_fix_action(json_t *fix, json_t *done, json_t *versions, const Sy
     if (has && game_patch_off_for_now(fix, done)) return 1;
     if (has && fits) {  // edited since it went on (a version seen for the first time just gets noted)
         if (fix_file_replaced(fix)) return 3;
+        if (setup_base_missing(fix)) return 3;
         // its records were in a file another fix replaced since (Badge Arcade's code.ips, downloaded whole):
         // only for fixes that ask for it, so older ones behave as before
         if (json_is_true(json_object_get(fix, "keep_records")) && setup_ips_missing(fix)) return 3;
@@ -2018,6 +2019,7 @@ static void auto_fixes_job(void *arg) {
         const char *name = json_string_value(json_object_get(fix, "name")) ?: id;
         log_line("auto: %s %s", action == 1 ? "taking off" : action == 2 ? "putting on" : "updating", id);
         u64 fix_started = osGetTime();
+        if (action == 3 && setup_base_missing(fix)) setup_keep_other_file(fix);
         if (action == 3) take_out_old_bytes(json_object_get(job->done, id), json_object_get(fix, "install"));
         json_t *steps = json_object_get(fix, action == 1 ? "remove" : "install");
         bool fix_ok = setup_run_steps(steps, name);

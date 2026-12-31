@@ -35,6 +35,8 @@ bool setup_applies(json_t *fix, const SysInfo *info);
 bool setup_run_steps(json_t *steps, const char *what);  // download / delete / move / ips_add / ips_remove
 bool setup_ips_change(const char *path, const IpsRecord *records, int count, bool add);  // other patches in the file stay
 bool setup_ips_missing(json_t *fix);                // its ips_add records aren't all in their files any more
+bool setup_base_missing(json_t *fix);               // another program replaced the patch file this fix downloads whole
+void setup_keep_other_file(json_t *fix);            // that file kept as .other, its places in the log
 json_t *state_load(void);                           // {} when there's none
 bool state_save(json_t *state);
 const char *setup_error(void);

@@ -46,6 +46,7 @@ typedef struct { const char *region, *game, *language; u64 home_title; bool has_
     u16 game_update, home_version, nim_version, act_version, boss_version; int luma_running; bool luma_external; } SysInfo;
 static bool fix_file_replaced(json_t *f) { return false; }
 static bool setup_ips_missing(json_t *f) { return false; }
+static bool setup_base_missing(json_t *f) { return false; }
 static bool auto_if_free(json_t *f) { return false; }
 static void fix_version(json_t *f, char out[12]) { out[0] = 0; }
 '''.replace('"WEEK"', f'"{WEEK}"') + "\n".join(out) + f"\nstatic const json_t fixes[] = {{{rows}}};\n"

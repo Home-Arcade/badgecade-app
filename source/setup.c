@@ -268,6 +268,69 @@ bool setup_ips_missing(json_t *fix) {
     return false;
 }
 
+// The whole file at path in *file (free it), -1 when there's none, -2 when it can't be read right now
+static long read_patch_file(const char *path, unsigned char **file) {
+    *file = NULL;
+    FILE *in = fopen(path, "rb");
+    if (!in) return errno == ENOENT ? -1 : -2;
+    long length = fseek(in, 0, SEEK_END) == 0 ? ftell(in) : -1;
+    bool ok = length >= 0 && fseek(in, 0, SEEK_SET) == 0;
+    if (ok && length > 0) {
+        *file = malloc((size_t)length);
+        ok = *file && fread(*file, 1, (size_t)length, in) == (size_t)length;
+    }
+    if (fclose(in) != 0) ok = false;
+    if (ok) return length;
+    free(*file);
+    *file = NULL;
+    return -2;
+}
+
+// "base_records": some records of a patch file this fix downloads whole (Badge Arcade's code.ips), ones no other fix
+// writes over. Not all there = another program put its own file in that place. The small fixes went back into that file
+bool setup_base_missing(json_t *fix) {
+    json_t *base = json_object_get(fix, "base_records");
+    char path[300];
+    if (!base || !sd(str(base, "path"), path, sizeof path)) return false;
+    IpsRecord records[16];
+    unsigned char bytes[512];
+    int count = ips_records(base, records, bytes, 16, sizeof bytes);
+    if (count <= 0) return false;
+    unsigned char *file;
+    long length = read_patch_file(path, &file);
+    bool missing = length == -1 || (length >= 0 && !ips_contains(file, (size_t)length, records, count));
+    free(file);
+    return missing;
+}
+
+void setup_keep_other_file(json_t *fix) {
+    const char *name = str(json_object_get(fix, "base_records"), "path");
+    char path[300], other[320], line[200];
+    if (!sd(name, path, sizeof path)) return;
+    unsigned char *file;
+    long length = read_patch_file(path, &file);
+    if (length <= 0) return;
+    log_line("check: %s is another program's (%ld bytes), putting BadgeCade's on again", name, length);
+    snprintf(other, sizeof other, "%s.other", path);
+    FILE *out = fopen(other, "wb");
+    if (out) {
+        fwrite(file, 1, (size_t)length, out);
+        fclose(out);
+    }
+    size_t at = 5, used = 0, size = (size_t)length;
+    for (int k = 0; k < 40 && at + 5 <= size && memcmp(file + at, "EOF", 3); k++) {
+        unsigned addr = file[at] << 16 | file[at + 1] << 8 | file[at + 2], span = file[at + 3] << 8 | file[at + 4];
+        used += snprintf(line + used, sizeof line - used, " %X+%u", addr, span);
+        at += span ? 5 + span : 8;
+        if (used > sizeof line - 24) {
+            log_line("check: its places%s", line);
+            used = 0;
+        }
+    }
+    if (used) log_line("check: its places%s", line);
+    free(file);
+}
+
 // One step; false = it failed (error_text says why). A step with nothing to do is fine.
 static bool run_step(json_t *step, const char *what, bool *downloaded) {
     const char *type = str(step, "type");
