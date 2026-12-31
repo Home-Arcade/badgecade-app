@@ -175,6 +175,29 @@ static bool dns_ask(const char *server, const char *host, char *address, size_t 
     return false;
 }
 
+static volatile bool own_dns_failed;  // the 3DS couldn't find one of our names, and a public server could
+bool net_own_dns_failed(void) { return own_dns_failed; }
+
+bool net_dns_works(const char *server) {
+    char address[16];
+    return dns_ask(server, "npdl.badgecade.com", address, sizeof address) ||
+           dns_ask(server, "npdl.badgecade.com", address, sizeof address);
+}
+
+// The DNS typed into the Wi-Fi settings, two servers of 4 bytes: when the first doesn't work and a public one does, the
+bool net_dns_better(const u8 typed[8], u8 better[8]) {
+    static const u8 cloudflare[4] = {1, 1, 1, 1}, google[4] = {8, 8, 8, 8};
+    char first[16];
+    if (!own_dns_failed) return false;
+    snprintf(first, sizeof first, "%u.%u.%u.%u", typed[0], typed[1], typed[2], typed[3]);
+    if (memcmp(typed, "\0\0\0\0", 4) && net_dns_works(first)) return false;
+    bool one = net_dns_works("1.1.1.1");
+    if (!one && !net_dns_works("8.8.8.8")) return false;
+    memcpy(better, one ? cloudflare : google, 4);
+    memcpy(better + 4, one ? google : cloudflare, 4);
+    return memcmp(typed, better, 8) != 0;
+}
+
 static bool resolve_around(CURL *c, const char *url) {
     CURLU *parts = curl_url();
     char *host = NULL, *port = NULL;
@@ -190,6 +213,7 @@ static bool resolve_around(CURL *c, const char *url) {
             snprintf(entry, sizeof entry, "%s:%s:%s", host, port, address);
             resolved = curl_slist_append(resolved, entry);
             curl_easy_setopt(c, CURLOPT_RESOLVE, resolved);
+            if (strstr(host, "badgecade.com")) own_dns_failed = true;
             log_line("dns: the 3DS couldn't find %s, Cloudflare/Google say %s", host, address);
         } else {
             log_line("dns: couldn't find %s at all", host);

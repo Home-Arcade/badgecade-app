@@ -217,3 +217,62 @@ bool wifi_clear_proxy(int slot) {
     }
     return true;
 }
+
+static bool connected_ssid(char *ssid, size_t size) {
+    u32 len = 0;
+    char now[0x21] = "";
+    if (R_FAILED(acInit())) return false;
+    bool ok = R_SUCCEEDED(ACU_GetSSIDLength(&len)) && len > 0 && len <= 0x20 && R_SUCCEEDED(ACU_GetSSID(now));
+    acExit();
+    if (!ok) return false;
+    now[len] = 0;
+    snprintf(ssid, size, "%s", now);
+    return true;
+}
+
+// the connection in use, when its DNS was typed in by hand; -1: automatic, or not known which one is in use
+int wifi_typed_dns(u8 dns[8]) {
+    static u8 buf[SLOT_SIZE];
+    char ssid[0x21];
+    WifiSlot w;
+    if (!connected_ssid(ssid, sizeof ssid)) return -1;
+    for (int slot = 0; slot < 3; slot++) {
+        if (!wifi_read(slot, &w) || !w.set || strcmp(w.ssid, ssid)) continue;
+        if (!read_block(slot, buf) || buf[0x341] != 0) return -1;  // (the first match is the one the 3DS joins)
+        memcpy(dns, buf + 0x350, 8);
+        return slot;
+    }
+    return -1;
+}
+
+static void edit_dns(u8 *buf, const void *arg) { memcpy(buf + 0x350, arg, 8); }
+
+// only the two servers change, and only if they are still the ones that were tested
+bool wifi_set_dns(int slot, const u8 tested[8], const u8 dns[8]) {
+    static u8 buf[SLOT_SIZE];
+    if (slot < 0 || slot > 2 || !read_block(slot, buf)) return false;
+    if (buf[0x341] != 0 || memcmp(buf + 0x350, tested, 8)) {
+        snprintf(error_text, sizeof error_text, "Wi-Fi connection %d was changed meanwhile", slot + 1);
+        return false;
+    }
+    return change(slot, edit_dns, dns) && read_block(slot, buf) && buf[0x341] == 0 && !memcmp(buf + 0x350, dns, 8);
+}
+
+// the 3DS reads its Wi-Fi settings when it connects: offline and on again, as the mode switcher does it, no restart
+void wifi_reconnect(void) {
+    Result r = ndmuInit();
+    if (R_FAILED(r)) { log_result("ndmuInit", (u32)r); return; }
+    r = NDMU_EnterExclusiveState(NDM_EXCLUSIVE_STATE_LOCAL_COMMUNICATIONS);
+    if (R_SUCCEEDED(r)) {
+        u64 from = osGetTime();
+        u32 status = 0;
+        bool ac = R_SUCCEEDED(acInit());
+        while (ac && osGetTime() - from < 3000 && R_SUCCEEDED(ACU_GetStatus(&status)) && status == 3) svcSleepThread(50000000LL);
+        if (ac) acExit();
+        Result left = NDMU_LeaveExclusiveState();
+        log_line("wifi: reconnecting (status %lu after %llu ms, %08lX)", status, (unsigned long long)(osGetTime() - from), left);
+    } else {
+        log_result("NDMU_EnterExclusiveState", (u32)r);
+    }
+    ndmuExit();
+}

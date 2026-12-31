@@ -1,5 +1,6 @@
 #pragma once
 #include <stdbool.h>
+#include <3ds/types.h>
 
 // The three Wi-Fi connections in System Settings (config blocks 0x00080000-2).
 typedef struct {
@@ -24,3 +25,6 @@ bool wifi_proxy_enable(int slot, bool on);
 // remove BadgeCade's proxy and login from the slot
 bool wifi_clear_proxy(int slot);
 const char *wifi_error(void);
+int wifi_typed_dns(u8 dns[8]);  // the connection in use if its DNS was typed in by hand (first and second server), or -1
+bool wifi_set_dns(int slot, const u8 tested[8], const u8 dns[8]);
+void wifi_reconnect(void);

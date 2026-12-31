@@ -2327,6 +2327,9 @@ static struct {
     const char *tidy_game;         // Badge Arcade's SpotPass copies to tidy behind the screen (once), NULL: done
     char *report_body;             // the automatic error/crash report (autoreport.c), NULL: nothing new
     json_t *badge_owner;           // who the badge box's list belongs to (badge_list.c), NULL: no app login yet
+    int dns_slot;                  // the Wi-Fi connection in use if its DNS was typed in by hand, or -1
+    u8 dns_typed[8], dns_better[8];
+    bool dns_bad;                  // that DNS can't find BadgeCade: dns_better goes in (bg_take)
     volatile bool badge_fixes_done;  // the start-up badge fixes are through with the badge box's file
     json_t *fresh;                 // the new setup.json, for bg_take
     bool fresh_changed;
@@ -2449,10 +2452,13 @@ static void bg_run(void *arg) {
     bg.report_body = NULL;
     log_line("check: in the background, %llu ms, setup.json %s%s", (unsigned long long)(osGetTime() - started),
              got ? (bg.fresh_changed ? "new" : "the same") : setup_error(), news ? " (something new)" : "");
+    if (net_own_dns_failed() && !net_stopping()) {
+        if (bg.dns_slot < 0) log_line("dns: automatic on this Wi-Fi, left as it is");
+        else bg.dns_bad = net_dns_better(bg.dns_typed, bg.dns_better);
+    }
     bg.news = news;
     bg.done = true;
-    if (news) bg.wake = true;  // (after done: the main screen wakes up to take it)
-    // only a check: when a newer app is out, the main screen shows Update; the BadgeCade
+    if (news || bg.dns_bad) bg.wake = true;  // (after done: the main screen wakes up to take it)
     // updater downloads and installs it when Update is picked
     if (url[0]) {
         log_line("update: %s is out", version);
@@ -2521,10 +2527,21 @@ static void bg_wait_job(void *arg) {
     while (!bg.done && osGetTime() < until) svcSleepThread(20000000LL);
 }
 
+static bool dns_fixed, dns_tell;  // a DNS server was replaced this time: reconnect on the way out; say so once
+
+static void dns_repair(void) {
+    const u8 *was = bg.dns_typed, *now = bg.dns_better;
+    dns_fixed = dns_tell = wifi_set_dns(bg.dns_slot, was, now);
+    log_line("dns: %u.%u.%u.%u on connection %d can't find BadgeCade, %u.%u.%u.%u instead: %s", was[0], was[1], was[2], was[3],
+             bg.dns_slot + 1, now[0], now[1], now[2], now[3], dns_fixed ? "done" : wifi_error());
+    bg.dns_bad = false;
+}
+
 // the main thread takes what the background check found; true when something in it is new
 static bool bg_take(json_t *state) {
     if (!bg.done || bg.taken) return false;
     bg.taken = true;
+    if (bg.dns_bad) dns_repair();
     bool news = bg.news;
     bg.news = false;
     if (bg.fresh) {
@@ -2652,6 +2669,13 @@ static void helper(json_t *state, const SysInfo *start_info) {
             startup_batch = false;
             ask_restart();
             fresh = false;
+        }
+        if (dns_tell) {
+            dns_tell = false;
+            ui_mood("TalkGladSmile_M00");
+            ui_top("I fixed your Wi-Fi settings!", "The DNS server typed in there couldn't find BadgeCade, so I put in one "
+                   "that can. Nothing else changed.");
+            ui_ok("OK");
         }
         if (!fresh) {
             mine = json_array_size(json_object_get(state, "slots")) > 0;  // the app wrote the Wi-Fi itself
@@ -2864,6 +2888,7 @@ int main(void) {
             bg.badge_owner = json_pack("{s:s, s:s, s:I, s:s, s:s}", "username", badge_user, "app_token", badge_token,
                                        "device_id", (json_int_t)nnid_device_id(), "device_cert", badge_cert,
                                        "app_version", APP_VERSION);
+        bg.dns_slot = wifi_typed_dns(bg.dns_typed);
         bg_start();
     }
     // no saved setup.json yet (the first start): setup needs it, so this once the start waits for it. On the way
@@ -2915,6 +2940,7 @@ out:
     home_menu_closing = !aptMainLoop();
     bg_finish();
     bg_take(state);  // (frees what it found)
+    if (dns_fixed) wifi_reconnect();  // (nothing is being downloaded any more)
     // a newer app came down in the background: it goes in now, on the way out (the updater opens it and it closes again
     // at once). Closed from the HOME Menu, there's no handing over: it goes in at the next start
     (void)chained;
