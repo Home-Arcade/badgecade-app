@@ -51,7 +51,7 @@ static void __attribute__((noipa)) luma_drop_instructions(void) {
 }
 #define PROCESS_THREADS 5  // PROCESSOP_SCHEDULE_THREADS: 1 = pause the process's threads, 0 = go on
 
-static bool ssl_on, act_on;
+static bool ssl_on, act_on, shop_on;
 
 static Handle open_module(u64 title) {
     u32 ids[0x40];
@@ -79,6 +79,13 @@ static enum live_state patch_module(const char *name, u64 title, const struct li
         goto out;
     }
     u32 size = PAGES(text);
+    // NIM's web addresses are in its read-only data, right behind the code
+    u32 needed = 0;
+    for (size_t i = 0; i < count; i++)
+        if (records[i].at + records[i].size > needed) needed = records[i].at + records[i].size;
+    s64 rodata = 0;
+    if (needed > size && R_SUCCEEDED(svcGetProcessInfo(&rodata, process, 0x10003)) && rodata > 0 && rodata <= 0x400000)
+        size += PAGES(rodata);
     u8 *code = mappableAlloc(size);
     if (!code) { log_line("live: %s: no room", name); goto out; }
     Result res = luma_map(CUR_PROCESS_HANDLE, (u32)code, process, CODE_START, size);
@@ -116,8 +123,8 @@ out:
     return state;
 }
 
-bool livepatch_apply(const SysInfo *info, bool want_ssl, bool want_act) {
-    if (info->luma_major < 13 || (!want_ssl && !want_act)) return false;
+bool livepatch_apply(const SysInfo *info, bool want_ssl, bool want_act, bool want_shop) {
+    if (info->luma_major < 13 || (!want_ssl && !want_act && !want_shop)) return false;
     struct stat st;
     if (stat(TRYING_FILE, &st) == 0) {
         log_line("live: an earlier try didn't finish on this 3DS, so not again");
@@ -134,8 +141,12 @@ bool livepatch_apply(const SysInfo *info, bool want_ssl, bool want_act) {
     if (want_act)
         act_on = patch_module("account", 0x0004013000003802ULL, act_records, sizeof act_records / sizeof *act_records,
                               &wrote) == LIVE_ON;
+    if (want_shop)
+        shop_on = patch_module("shop", 0x0004013000002C02ULL, nim_records, sizeof nim_records / sizeof *nim_records,
+                               &wrote) == LIVE_ON;
     remove(TRYING_FILE);
     return wrote;
 }
 
 bool livepatch_ready(void) { return ssl_on && act_on; }
+bool livepatch_shop_ready(void) { return shop_on; }

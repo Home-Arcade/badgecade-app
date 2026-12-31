@@ -1,5 +1,5 @@
-// cc -Wall -Werror -o T tests/test_livepatch.c && ./T ssl.code act.code OTHERS
-// (the two modules' plain .code, and a folder with other programs' own patch files, which aren't in this project:
+// cc -Wall -Werror -o T tests/test_livepatch.c && ./T ssl.code act.code nim.code OTHERS
+// (the three modules' plain .code, and a folder with other programs' own patch files, which aren't in this project:
 // nimbus-ssl.ips, nimbus-act.ips, roseverse-act.ips)
 #include <assert.h>
 #include <stdio.h>
@@ -59,9 +59,10 @@ static void check_over(const char *path, const char *folder, const char *name, c
     printf("PASS over %s: %zu unused bytes of it left\n", name, left);
 }
 int main(int c, char **v) {
-    assert(c == 4);
+    assert(c == 5);
+    check(v[3], nim_records, N(nim_records));
     check(v[1], ssl_records, N(ssl_records)); check(v[2], act_records, N(act_records));
-    check_over(v[1], v[3], "nimbus-ssl.ips", ssl_records, N(ssl_records));
-    check_over(v[2], v[3], "nimbus-act.ips", act_records, N(act_records));
-    check_over(v[2], v[3], "roseverse-act.ips", act_records, N(act_records));
+    check_over(v[1], v[4], "nimbus-ssl.ips", ssl_records, N(ssl_records));
+    check_over(v[2], v[4], "nimbus-act.ips", act_records, N(act_records));
+    check_over(v[2], v[4], "roseverse-act.ips", act_records, N(act_records));
 }

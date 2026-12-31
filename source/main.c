@@ -2086,17 +2086,24 @@ static void note_act_lost(json_t *state) {
 // The SSL and account patches also go into the running modules, so Badge Arcade works without a restart (livepatch.c).
 // Only while this start doesn't have them yet. setup.json's "live_patches" is the percentage of consoles that do it
 // (none without it): always the same ones, so it can start small, and 0 switches it off without a new app.
+static bool shop_went_on;
+static bool shop_installed(json_t *state) {  // never without the one that keeps the player's games
+    json_t *done = json_object_get(state, "fixes");
+    return json_object_get(done, "proxyless-shop") && json_object_get(done, "keep-my-games");
+}
 static void live_patches(json_t *state, const SysInfo *info) {
     int percent = (int)json_integer_value(json_object_get(manifest, "live_patches"));
-    if (percent <= 0 || auto_quiet || livepatch_ready()) return;
-    if (info->luma_external_running && proxyless_act_active(state)) return;
+    if (percent <= 0 || auto_quiet) return;
+    bool others = !livepatch_ready() && !(info->luma_external_running && proxyless_act_active(state));
+    bool shop = shop_installed(state) && !livepatch_shop_ready() && (others || shop_went_on);
+    if (!others && !shop) return;
     u64 console = 0;
     if (R_FAILED(cfguInit())) return;
     Result res = CFGU_GenHashConsoleUnique(0xBADCE, &console);
     cfguExit();
     if (R_FAILED(res) || (int)(console % 100) >= percent) return;
-    livepatch_apply(info, sys_exists("/luma/sysmodules/0004013000002F02.ips"),
-                    json_object_get(json_object_get(state, "fixes"), "proxyless-account") != NULL);
+    livepatch_apply(info, others && sys_exists("/luma/sysmodules/0004013000002F02.ips"),
+                    others && json_object_get(json_object_get(state, "fixes"), "proxyless-account") != NULL, shop);
 }
 
 static void auto_fixes(json_t *state, const SysInfo *info) {
@@ -2133,6 +2140,7 @@ static void auto_fixes(json_t *state, const SysInfo *info) {
         ui_top("Installing patches!", "This won't take long. Don't turn your 3DS off, okay?");
     }
     struct auto_job job = {done, versions, info, false};
+    bool had_shop = shop_installed(state);
     u64 started = osGetTime();
     if (auto_quiet) auto_fixes_job(&job);  // the switcher: straight through, nothing drawn meanwhile (no waiting on frames)
     else ui_work(auto_fixes_job, &job);
@@ -2147,7 +2155,8 @@ static void auto_fixes(json_t *state, const SysInfo *info) {
     }
     // the account patch went on just now: switched on in the running module too, so nothing waits for a restart; and the
     // game patch that waited for it goes on
-    if (job.changed && !auto_quiet && !act_running(state)) {
+    if (!had_shop && shop_installed(state)) shop_went_on = true;
+    if (job.changed && !auto_quiet && (!act_running(state) || shop_went_on)) {
         bool held = hold_game_patch;
         live_patches(state, info);
         if (held && livepatch_ready()) auto_fixes(state, info);
